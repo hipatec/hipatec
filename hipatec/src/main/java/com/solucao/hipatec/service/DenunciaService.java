@@ -4,8 +4,6 @@ import com.solucao.hipatec.model.*;
 import com.solucao.hipatec.repository.DenunciaRepository;
 import jakarta.persistence.*;
 import java.util.*;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,8 +29,7 @@ public class DenunciaService {
         var publicacao=posts.recuperar(postId);
         var snapshot=new LinkedHashMap<String,Object>();
         snapshot.put("versao",1);
-        var textos=new ArrayList<Map<String,Object>>();
-        var publicacaoSnapshot=snapshot(publicacao); textos.add(publicacaoSnapshot);
+        var publicacaoSnapshot=snapshot(publicacao);
         snapshot.put("publicacao",publicacaoSnapshot);
         Integer autor=publicacao.getAutorId();
         if(!comentario.isEmpty()) {
@@ -46,13 +43,13 @@ public class DenunciaService {
             try {
                 // Nunca confia no objeto repostOriginal recebido/armazenado junto à republicação.
                 var original=snapshot(posts.recuperar(publicacao.getRepostOriginalId()));
-                snapshot.put("original",original); textos.add(original);
+                snapshot.put("original",original);
             } catch(ResponseStatusException e) {
                 if(e.getStatusCode().value()!=404) throw e;
                 snapshot.put("original",Map.of("id",publicacao.getRepostOriginalId(),"indisponivel",true));
             }
         }
-        String evidencia=serializar(snapshot,textos);
+        String evidencia=new ObjectMapper().writeValueAsString(snapshot);
         var denuncia=new Denuncia(); denuncia.setPerfilId(perfil); denuncia.setPostId(postId); denuncia.setComentarioId(comentario); denuncia.setMotivo(motivo); denuncia.setEvidencia(evidencia); denuncia.setAutorPerfilId(autor);
         return repository.saveAndFlush(denuncia).getId();
     }
@@ -65,25 +62,5 @@ public class DenunciaService {
         resultado.put("imagemUrl",post.getImagemUrl()); resultado.put("imagemHash",post.getImagemHash());
         resultado.put("repostOriginalId",post.getRepostOriginalId());
         return resultado;
-    }
-    private String serializar(Map<String,Object> snapshot,List<Map<String,Object>> textos) throws Exception {
-        var mapper=new ObjectMapper();
-        String json=mapper.writeValueAsString(snapshot);
-        // VARCHAR(5000) existente: mídia integral; texto longo vira trecho explícito + hash do texto completo.
-        while(json.length()>5000) {
-            var maior=textos.stream().filter(t->t.get("conteudo") instanceof String)
-                .max(Comparator.comparingInt(t->((String)t.get("conteudo")).length())).orElseThrow();
-            String texto=(String)maior.get("conteudo");
-            if(texto.isEmpty()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Evidência excede o limite de armazenamento.");
-            if(!maior.containsKey("conteudoHash")) {
-                maior.put("conteudoHash",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(texto.getBytes(StandardCharsets.UTF_8))));
-                maior.put("conteudoTruncado",true);
-            }
-            int fim=Math.max(0,texto.length()-Math.max(1,(json.length()-5000)/2));
-            if(fim>0 && Character.isHighSurrogate(texto.charAt(fim-1))) fim--;
-            maior.put("conteudo",texto.substring(0,fim));
-            json=mapper.writeValueAsString(snapshot);
-        }
-        return json;
     }
 }

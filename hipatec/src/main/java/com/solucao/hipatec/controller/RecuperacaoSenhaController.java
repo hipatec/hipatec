@@ -91,4 +91,8 @@ public class RecuperacaoSenhaController {
     private ResponseStatusException excesso() {
         return new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Aguarde 15 minutos para tentar novamente.");
     }
+    @org.springframework.web.bind.annotation.ExceptionHandler({org.springframework.dao.DataIntegrityViolationException.class,
+            org.springframework.dao.OptimisticLockingFailureException.class})
+    @org.springframework.web.bind.annotation.ResponseStatus(org.springframework.http.HttpStatus.CONFLICT)
+    public void conflitoConcorrente() {}
 }

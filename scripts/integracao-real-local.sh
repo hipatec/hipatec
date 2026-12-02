@@ -10,6 +10,11 @@ export JAVA_HOME="${HIPATEC_JDK17:-$HOME/.sdkman/candidates/java/17.0.20.1-amzn}
 pg=hipatec-real-pg-161513
 case "${1:-help}" in
   init)
+    # Não adotar containers de outra tentativa apenas porque o nome coincide.
+    if docker inspect "$pg" >/dev/null 2>&1 || docker inspect hipatec-real-mail-161513 >/dev/null 2>&1; then
+      echo 'Container já existe: init recusado; conferir ownership e usar uma tentativa isolada.' >&2
+      exit 2
+    fi
     mkdir -p "$HIPATEC_TEST_SCRATCH/pgdata"
     if ! docker inspect "$pg" >/dev/null 2>&1; then
       docker run -d --name "$pg" -p 127.0.0.1:18432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=hipatec_test -v "$HIPATEC_TEST_SCRATCH/pgdata:/var/lib/postgresql" postgres:18.3
@@ -21,6 +26,8 @@ case "${1:-help}" in
       for migration in "$repo_dir"/database/migrations/*.sql; do
         docker exec -i "$pg" psql -U postgres -d hipatec_test -v ON_ERROR_STOP=1 < "$migration"
       done
+      # Artefato manual histórico fora de database/migrations, exigido pelo mapping de Vaga.
+      docker exec -i "$pg" psql -U postgres -d hipatec_test -v ON_ERROR_STOP=1 < "$repo_dir/hipatec/sql/vaga-autoria.sql"
     else echo 'Banco já contém tabelas: preservado; não reaplicando SQL.'; fi
     if ! docker inspect hipatec-real-mail-161513 >/dev/null 2>&1; then
       docker run -d --name hipatec-real-mail-161513 -p 127.0.0.1:18125:1025 -p 127.0.0.1:18126:8025 axllent/mailpit:v1.31.2

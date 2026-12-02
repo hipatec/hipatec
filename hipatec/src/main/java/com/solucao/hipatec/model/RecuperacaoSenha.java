@@ -34,6 +34,9 @@ public class RecuperacaoSenha {
     @Column(nullable = false)
     private Instant expiraEm;
     
+    @Column(length = 64)
+    private String credenciaisHash;
+
     @Version
     private Long versao;
 }

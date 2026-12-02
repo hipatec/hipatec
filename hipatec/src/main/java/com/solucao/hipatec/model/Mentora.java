@@ -28,6 +28,18 @@ public class Mentora {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private Boolean aprovada = false;
 
+    @jakarta.persistence.Version
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Long versaoCredenciais;
+
+    // Gerada pelo banco somente no INSERT. Legado desconhecido permanece null.
+    @jakarta.persistence.Column(name = "data_cadastro", insertable = false, updatable = false)
+    @org.hibernate.annotations.ColumnDefault("CURRENT_TIMESTAMP")
+    @org.hibernate.annotations.Generated(event = org.hibernate.generator.EventType.INSERT)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @Setter(lombok.AccessLevel.NONE)
+    private java.time.Instant dataCadastro;
+
     private String nome;
 
     @jakarta.persistence.Column(unique = true)
@@ -36,6 +48,8 @@ public class Mentora {
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String senha;
 
+    @jakarta.persistence.Column(updatable = false)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private LocalDate dataNascimento;
 
     @Transient

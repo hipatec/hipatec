@@ -84,6 +84,20 @@ public class PostService {
         if (post==null || Boolean.TRUE.equals(post.getExcluido())) throw erro(HttpStatus.NOT_FOUND,"Post não encontrado.");
         return post;
     }
+    public record Intencao(String status) {}
+    // Consulta apenas a chave derivada da sessão. Ausência não prova que uma gravação em voo falhou.
+    public Intencao consultarIntencao(Integer perfil, String uuid, String postId) throws Exception {
+        if (uuid == null) throw erro(HttpStatus.BAD_REQUEST, "Identificador obrigatório.");
+        String id = perfil + "-" + requisicao(uuid);
+        var data = ler(database.getReference("posts").child(chave(postId == null ? id : postId)));
+        if (Boolean.TRUE.equals(data.child("excluido").getValue(Boolean.class))) return new Intencao("REMOVIDA");
+        if (postId == null) return new Intencao(data.exists() ? "CONFIRMADA" : "AUSENTE");
+        if (!data.exists()) return new Intencao("REMOVIDA");
+        if (Boolean.TRUE.equals(data.child("comentariosModerados").child(id).getValue(Boolean.class))) return new Intencao("REMOVIDA");
+        boolean migrado = Boolean.TRUE.equals(data.child("interacoesMigradas").getValue(Boolean.class));
+        var comentarios = migrado ? data.child("comments") : ler(database.getReference("comments").child(chave(postId)));
+        return new Intencao(comentarios.hasChild(id) ? "CONFIRMADA" : "AUSENTE");
+    }
     public List<Post> listarTodos() throws Exception {
         var data=ler(database.getReference("posts"));
         var posts=new ArrayList<Post>();
@@ -132,9 +146,9 @@ public class PostService {
         entrada.setId(post.getId());
     }
     public void editar(String id,Integer perfil,String conteudo,Long versao) throws Exception {
-        var texto=texto(conteudo,5000);
         mutar(id, root -> {
             var post=exigir(root,id); dono(post,perfil);
+            var texto=texto(conteudo,post.getRepostOriginalId()!=null ? com.solucao.hipatec.dto.ComentarioDTO.LIMITE_TEXTO : 5000);
             if(Objects.equals(post.getConteudo(),texto)) return;
             long atual=post.getVersao()==null ? 0L : post.getVersao();
             if(versao==null || versao!=atual) throw erro(HttpStatus.CONFLICT,"Publicação alterada. Atualize antes de editar.");
@@ -147,6 +161,27 @@ public class PostService {
             if(post==null) throw erro(HttpStatus.NOT_FOUND,"Post não encontrado.");
             dono(post,perfil);
             root.child(id).setValue(Map.of("id",id,"autorId",perfil,"excluido",true,"interacoesMigradas",true));
+        });
+    }
+    // Moderação: sem checagem de autoria (o chamador já exigiu ROLE_ADMIN). Mesmo tombstone da exclusão própria; repetir é inofensivo.
+    public void moderarPost(String id) throws Exception {
+        mutar(id, root -> {
+            var post=root.child(chave(id)).getValue(Post.class);
+            if(post==null) throw erro(HttpStatus.NOT_FOUND,"Post não encontrado.");
+            if(Boolean.TRUE.equals(post.getExcluido())) return;
+            var tombstone=new HashMap<String,Object>(); tombstone.put("id",id); tombstone.put("autorId",post.getAutorId());
+            tombstone.put("excluido",true); tombstone.put("interacoesMigradas",true);
+            root.child(id).setValue(tombstone);
+        });
+    }
+    public void moderarComentario(String id,String comentarioId) throws Exception {
+        chave(comentarioId);
+        mutar(id, root -> {
+            exigir(root,id);
+            // Marcador sem payload pessoal, fora de comments: não entra na listagem nem na contagem.
+            // A mesma transação serializa remoção e retry da criação.
+            root.child(id).child("comentariosModerados").child(comentarioId).setValue(true);
+            root.child(id).child("comments").child(comentarioId).setValue(null);
         });
     }
     public InteracoesDTO interacoes(String id,Integer perfil) throws Exception {
@@ -164,20 +199,71 @@ public class PostService {
     public void curtir(String id,Integer perfil) throws Exception { mutar(id, root -> { exigir(root,id); root.child(id).child("likes").child(perfil.toString()).setValue(true); }); }
     public void descurtir(String id,Integer perfil) throws Exception { mutar(id, root -> { exigir(root,id); root.child(id).child("likes").child(perfil.toString()).setValue(null); }); }
     public void comentar(String id,Comentario entrada) throws Exception {
-        entrada.setTexto(texto(entrada.getTexto(),500)); entrada.setId(entrada.getAutorId()+"-"+requisicao(entrada.getRequisicaoId()));
+        entrada.setTexto(texto(entrada.getTexto(),com.solucao.hipatec.dto.ComentarioDTO.LIMITE_TEXTO)); entrada.setId(entrada.getAutorId()+"-"+requisicao(entrada.getRequisicaoId()));
+        if (entrada.getPostId() != null && !Objects.equals(id, entrada.getPostId()))
+            throw erro(HttpStatus.BAD_REQUEST,"Publicação divergente.");
+        entrada.setPostId(chave(id));
+        String pai = entrada.getComentarioPaiId();
+        if (pai != null) {
+            chave(pai);
+            if (pai.equals(entrada.getId())) throw erro(HttpStatus.BAD_REQUEST,"Comentário não pode responder a si mesmo.");
+        }
         entrada.setDataCriacao(System.currentTimeMillis()); entrada.setRequisicaoId(null);
         mutar(id, root -> {
-            exigir(root,id); var alvo=root.child(id).child("comments").child(entrada.getId()); var anterior=alvo.getValue(Comentario.class);
-            if(anterior!=null) { if(!Objects.equals(anterior.getTexto(),entrada.getTexto())) throw erro(HttpStatus.CONFLICT,"Comentário já enviado com outro texto."); }
-            else alvo.setValue(entrada);
+            exigir(root,id);
+            if (Boolean.TRUE.equals(root.child(id).child("comentariosModerados").child(entrada.getId()).getValue(Boolean.class)))
+                throw erro(HttpStatus.CONFLICT,"Comentário removido pela moderação.");
+            var alvo=root.child(id).child("comments").child(entrada.getId()); var anterior=alvo.getValue(Comentario.class);
+            if(anterior!=null) {
+                if(!Objects.equals(anterior.getTexto(),entrada.getTexto()) || !Objects.equals(anterior.getComentarioPaiId(),pai) || !Objects.equals(anterior.getImagemHash(),entrada.getImagemHash()))
+                    throw erro(HttpStatus.CONFLICT,"Comentário já enviado com outros dados.");
+            } else {
+                // Validação e escrita na mesma transação: exclusão/moderação do pai não deixa nova resposta órfã.
+                if (pai != null) {
+                    var comentarioPai = root.child(id).child("comments").child(pai).getValue(Comentario.class);
+                    if (comentarioPai == null || (comentarioPai.getPostId() != null && !id.equals(comentarioPai.getPostId())))
+                        throw erro(HttpStatus.NOT_FOUND,"Comentário-pai não encontrado nesta publicação.");
+                }
+                alvo.setValue(entrada);
+            }
         });
+    }
+    /** Returns only an existing comment whose entire parent chain is still present. */
+    public Comentario comentarioVisivel(String postId, String comentarioId) throws Exception {
+        var todos = listarComentarios(postId);
+        var porId = new HashMap<String,Comentario>();
+        todos.forEach(c -> porId.put(c.getId(), c));
+        var comentario = porId.get(chave(comentarioId));
+        var atual = comentario;
+        var vistos = new HashSet<String>();
+        while (atual != null) {
+            if (!vistos.add(atual.getId())) throw erro(HttpStatus.NOT_FOUND,"Conversa indisponível.");
+            if (atual.getComentarioPaiId() == null) return comentario;
+            atual = porId.get(atual.getComentarioPaiId());
+        }
+        throw erro(HttpStatus.NOT_FOUND,"Comentário indisponível.");
+    }
+
+    /** Fences late RTDB writers before SQL bytes can be reclaimed. A live reference wins. */
+    public boolean encerrarMidiaSemReferencia(String postId, String comentarioId, String hash) throws Exception {
+        var preservar = new java.util.concurrent.atomic.AtomicBoolean();
+        mutar(postId, root -> {
+            preservar.set(false);
+            var alvo = root.child(chave(postId));
+            var post = alvo.getValue(Post.class);
+            if (post == null || Boolean.TRUE.equals(post.getExcluido())) return;
+            var c = alvo.child("comments").child(chave(comentarioId)).getValue(Comentario.class);
+            if (c != null && Objects.equals(hash,c.getImagemHash())) { preservar.set(true); return; }
+            if (c == null) alvo.child("comentariosModerados").child(comentarioId).setValue(true);
+        });
+        return !preservar.get();
     }
     public List<Comentario> listarComentarios(String id) throws Exception {
         recuperar(id); var post=ler(database.getReference("posts").child(chave(id)));
         var data=Boolean.TRUE.equals(post.child("interacoesMigradas").getValue(Boolean.class)) ? post.child("comments") : ler(database.getReference("comments").child(id));
         var comentarios=new ArrayList<Comentario>();
-        for(var child:data.getChildren()) { var c=child.getValue(Comentario.class); if(c!=null) comentarios.add(c); }
-        comentarios.sort(Comparator.comparing(Comentario::getDataCriacao,Comparator.nullsLast(Comparator.naturalOrder())));
+        for(var child:data.getChildren()) { var c=child.getValue(Comentario.class); if(c!=null) { c.setId(child.getKey()); c.setPostId(id); comentarios.add(c); } }
+        comentarios.sort(Comparator.comparing(Comentario::getDataCriacao,Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Comentario::getId));
         return comentarios;
     }
     public void repostar(String id,Integer perfil) throws Exception {
@@ -195,7 +281,7 @@ public class PostService {
     public void comentarRepost(String id,Post entrada) throws Exception {
         var novo=new Post(); novo.setId(entrada.getAutorId()+"-"+requisicao(entrada.getRequisicaoId()));
         novo.setAutorId(entrada.getAutorId()); novo.setAutorFoto(entrada.getAutorFoto()); novo.setRepostOwnerId(entrada.getAutorId());
-        novo.setConteudo(texto(entrada.getConteudo(),500)); novo.setRepostOriginalId(chave(id)); novo.setRepostComComentario(true); novo.setDataCriacao(System.currentTimeMillis());
+        novo.setConteudo(texto(entrada.getConteudo(),com.solucao.hipatec.dto.ComentarioDTO.LIMITE_TEXTO)); novo.setRepostOriginalId(chave(id)); novo.setRepostComComentario(true); novo.setDataCriacao(System.currentTimeMillis());
         mutar(id, root -> {
             var original=exigir(root,id); if(original.getRepostOriginalId()!=null) throw erro(HttpStatus.BAD_REQUEST,"Use a publicação original.");
             var alvo=root.child(novo.getId()); var anterior=alvo.getValue(Post.class);

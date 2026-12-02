@@ -27,6 +27,13 @@ public class Evento {
     private String descricao;
     @Column(nullable = false, length = 10)
     private String visibilidade;
+    @Column(nullable=false)
+    private Integer capacidade = 0;
+    @Column(name="modo_capacidade", nullable=false, length=12)
+    private String modoCapacidade = "FECHADA";
+    @Column(nullable=false)
+    private String estado = "ABERTO";
+    @Version private Long versao = 0L;
     // Data e hora civis no fuso explícito; não dependem do timezone da conexão JDBC.
     @Column(nullable = false, length = 40)
     private String fuso = "America/Sao_Paulo";

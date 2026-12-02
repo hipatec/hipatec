@@ -1,0 +1,90 @@
+package com.solucao.hipatec;
+import com.solucao.hipatec.service.VagaUrl;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+import java.util.stream.Stream;
+class VagaUrlTests {
+    static Stream<String> invalidas() { return Stream.of(
+        "https://example.com/?a[]=1",
+        "https://example.com/#[",
+        "https://example.com/#a#b",
+
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "file:///tmp/a",
+        "http://example.com",
+        "https:///example.com",
+        "https://",
+        "https:example.com",
+        "//example.com",
+        "https://u:p@example.com",
+        "https://@example.com",
+        " https://example.com",
+        "https://example.com ",
+        "https://exa\nmple.com",
+        "https://example.com/\t",
+        "https://example.com/\u0000",
+        "https://example.com/\u007f",
+        "https://example.com/\u0085",
+        "https://example.com/\u202e",
+        "https://example.com/\u00a0",
+        "https://example.com/%0a",
+        "https://example.com/%1F",
+        "https://example.com/%7f",
+        "https://localhost",
+        "https://a.localhost",
+        "https://a.local",
+        "https://a.internal",
+        "https://a.lan",
+        "https://a.home.arpa",
+        "https://intranet",
+        "https://127.0.0.1",
+        "https://127.1",
+        "https://2130706433",
+        "https://0x7f000001",
+        "https://0177.0.0.1",
+        "https://0x7f.0.0.1",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://192.168.1.1",
+        "https://169.254.169.254",
+        "https://100.64.0.1",
+        "https://0.0.0.0",
+        "https://[::1]",
+        "https://[::]",
+        "https://[fc00::1]",
+        "https://[fd00::1]",
+        "https://[fe80::1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://[::ffff:7f00:1]",
+        "https://[2002:7f00:1::]",
+        "https://example.com.",
+        "https://example..com",
+        "https://-example.com",
+        "https://example_.com",
+        "https://example.com:0",
+        "https://example.com:65536",
+        "https://example.com:",
+        "https://example.com:0443",
+        "https://example.com\\@evil.com",
+        "https://%65xample.com",
+        "https://example.com/%",
+        "https://example.com/<x>",
+        "https://example.com/{x}",
+        "https://example.com/\"",
+        "https://example.com/[",
+        "https://example.com/]",
+        "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); }
+    static Stream<String> validas() { return Stream.of(
+        "https://example.com",
+        "https://careers.example.com/jobs/123?lang=pt#apply",
+        "https://EXAMPLE.com:443/a",
+        "https://example.com:8443/a%20b",
+        "https://example.com/?x=%C3%A9",
+        "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); }
+    @ParameterizedTest @MethodSource("invalidas") void rejeita(String valor) { assertFalse(VagaUrl.valida(valor), valor); assertNull(VagaUrl.paraLeitura(valor)); }
+    @ParameterizedTest @MethodSource("validas") void preserva(String valor) { assertTrue(VagaUrl.valida(valor), valor); assertEquals(valor,VagaUrl.paraLeitura(valor)); }
+    @Test void ausencia() { assertTrue(VagaUrl.valida(null)); assertTrue(VagaUrl.valida("")); assertNull(VagaUrl.paraLeitura("")); }
+}

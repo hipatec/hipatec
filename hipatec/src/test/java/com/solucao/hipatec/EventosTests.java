@@ -43,7 +43,7 @@ class EventosTests {
   @EnableAutoConfiguration
   @EntityScan("com.solucao.hipatec.model")
   // @EnableJpaRepositories("com.solucao.hipatec.repository")
-  @Import({ SecurityConfig.class, CloudinaryConfig.class, SessaoController.class, EstudanteController.class, MentoraController.class,
+  @Import({ SecurityConfig.class, CloudinaryConfig.class, SessaoController.class, com.solucao.hipatec.service.AdminService.class, com.solucao.hipatec.service.ContaService.class, EstudanteController.class, MentoraController.class,
       EstudanteService.class, MentoraService.class, PerfilController.class, PerfilService.class,
       PostController.class, MentoriaController.class, MentoriaService.class, HomeController.class,
       SeguimentoController.class, EventoController.class, EventoService.class })
@@ -99,6 +99,7 @@ class EventosTests {
 
   @BeforeEach
   void preparar() {
+    org.springframework.test.util.ReflectionTestUtils.setField(context.getBean(SessaoController.class), "tentativas", new LimiteTentativas());
     mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
     context.getBean(EventoRepository.class).deleteAll();
     seguimentos.deleteAll();
@@ -198,5 +199,115 @@ class EventosTests {
     assertThrows(Exception.class, () -> mvc.perform(post("/eventos").session(sessao).with(csrf())
       .contentType("application/json").content(evento("PRIVADO", ""))));
     assertEquals(0, eventos.count());
+  }
+
+  @Test void catalogoNaoEInscricaoEPrivadoNaoAceitaParticipante() throws Exception {
+    var sessao = entrar("estudantes", estudante.getEmail());
+    mvc.perform(get("/mentorias/minhas").session(sessao)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+    var privado = publicar(sessao, evento("PRIVADO", ""));
+    var id = new tools.jackson.databind.ObjectMapper().readTree(privado).get("id").asLong();
+    mvc.perform(put("/eventos/"+id+"/participacao").session(sessao).with(csrf()).contentType("application/json").content("{\"status\":\"ATIVA\"}"))
+      .andExpect(status().isConflict());
+  }
+
+  // Fase 4 refinement-20261115: mentoria ao vivo com link Google Meet fornecido pela mentora.
+  @Test void mentoriaAoVivoValidaMeetFormatoDataEAcessoAoLink() throws Exception {
+    var repo = context.getBean(MentoriaRepository.class);
+    context.getBean(InscricaoMentoriaRepository.class).deleteAll(); repo.deleteAll();
+    // ConteudosTests herda esta classe e lista /mentorias no mesmo banco: não deixar dados para trás.
+    try { mentoriaAoVivo(repo); } finally { context.getBean(InscricaoMentoriaRepository.class).deleteAll(); repo.deleteAll(); }
+  }
+
+  private void mentoriaAoVivo(MentoriaRepository repo) throws Exception {
+    var mentora = new Mentora(); mentora.setNome("Mentora"); mentora.setEmail("mentora@example.test");
+    mentora.setSenha(estudante.getSenha()); mentora.setAprovada(true); mentora = mentoras.save(mentora);
+    var p = new Perfil(); p.setId_mentora(mentora.getId()); p.setUsuario("mentora"); perfis.save(p);
+    var dona = entrar("mentoras", mentora.getEmail());
+    var json = new tools.jackson.databind.ObjectMapper();
+    var criada = json.readTree(mvc.perform(post("/mentorias").session(dona).with(csrf()).contentType("application/json")
+        .content("{\"titulo\":\"Mentoria TEST\",\"descricao\":\"Sintética\",\"formato\":\"Online\",\"area\":\"Dados\",\"requisicaoId\":\"00000000-0000-4000-8000-000000000004\"}"))
+      .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+    int id = criada.get("id").asInt();
+    var sp = java.time.ZoneId.of("America/Sao_Paulo");
+    var futuro = java.time.LocalDateTime.now(sp).plusDays(7).withSecond(0).withNano(0).toString();
+    var passado = java.time.LocalDateTime.now(sp).minusHours(1).withSecond(0).withNano(0).toString();
+    java.util.function.BiFunction<String, String, String> corpo = (extra, versao) ->
+      "{\"titulo\":\"Mentoria TEST\",\"descricao\":\"Sintética\",\"area\":\"Dados\",\"capacidade\":1,\"versao\":" + versao + "," + extra + "}";
+    var meet = "https://meet.google.com/abc-defg-hij";
+    String[][] invalidos = {
+      { "\"formato\":\"Presencial\",\"encontro\":\"" + futuro + "\",\"linkEncontro\":\"" + meet + "\"", "presencial" },
+      { "\"formato\":\"Online\",\"encontro\":\"" + futuro + "\",\"linkEncontro\":\"https://example.test/sala\"", "Google Meet" },
+      { "\"formato\":\"Online\",\"encontro\":\"" + futuro + "\",\"linkEncontro\":\"" + meet + "?authuser=aluna@example.test\"", "Google Meet" },
+      { "\"formato\":\"Online\",\"encontro\":\"" + futuro + "\",\"linkEncontro\":\"http://meet.google.com/abc-defg-hij\"", "HTTPS" },
+      { "\"formato\":\"Online\",\"linkEncontro\":\"" + meet + "\"", "data e o horário" },
+      { "\"formato\":\"Online\",\"encontro\":\"" + passado + "\",\"linkEncontro\":\"" + meet + "\"", "futuros" },
+    };
+    for (var caso : invalidos)
+      mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json").content(corpo.apply(caso[0], "0")))
+        .andExpect(status().isBadRequest()).andExpect(r -> assertTrue(r.getResponse().getErrorMessage().contains(caso[1]), caso[1] + " ≠ " + r.getResponse().getErrorMessage()));
+    var semAlteracao = repo.findById(id).orElseThrow();
+    assertNull(semAlteracao.getLinkEncontro()); assertNull(semAlteracao.getEncontro()); assertEquals(0L, semAlteracao.getVersao());
+
+    var estudanteSessao = entrar("estudantes", estudante.getEmail());
+    mvc.perform(put("/mentorias/" + id).session(estudanteSessao).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Online\",\"encontro\":\"" + futuro + "\",\"linkEncontro\":\"" + meet + "\"", "0"))).andExpect(status().isForbidden());
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Híbrido\",\"encontro\":\"" + futuro + "\",\"linkEncontro\":\"" + meet + "\"", "0")))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.linkEncontro").value(meet)).andExpect(jsonPath("$.formato").value("Híbrido"));
+    // Link inalterado não autoriza apagar a data (achado do roteiro de navegador, rodada 3).
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Híbrido\",\"linkEncontro\":\"" + meet + "\"", "1")))
+      .andExpect(status().isBadRequest());
+
+    // A2: catálogo e resposta de inscrição são metadados; links exigem leitura autorizada separada.
+    mvc.perform(get("/mentorias").session(estudanteSessao)).andExpect(jsonPath("$[0].linkEncontro").doesNotExist()).andExpect(jsonPath("$[0].encontro").exists());
+    mvc.perform(put("/mentorias/" + id + "/participacao").session(estudanteSessao).with(csrf()).contentType("application/json").content("{\"status\":\"ATIVA\"}"))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.linkEncontro").doesNotExist());
+    mvc.perform(get("/mentorias/" + id + "/conteudo").session(estudanteSessao)).andExpect(status().isOk()).andExpect(jsonPath("$.linkEncontro").value(meet));
+    mvc.perform(put("/mentorias/" + id + "/participacao").session(estudanteSessao).with(csrf()).contentType("application/json").content("{\"status\":\"CANCELADA\"}"))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.linkEncontro").doesNotExist());
+
+    mvc.perform(get("/mentorias/" + id + "/conteudo").session(estudanteSessao)).andExpect(status().isForbidden());
+
+    // Encontro já passado e não alterado continua editável (correção de descrição/gravação); trocar para Presencial exige remover o link.
+    var registrada = repo.findById(id).orElseThrow(); registrada.setEncontro(java.time.LocalDateTime.parse(passado)); repo.saveAndFlush(registrada);
+    var v = repo.findById(id).orElseThrow().getVersao();
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Presencial\",\"encontro\":\"" + passado + "\",\"linkGravacao\":\"https://example.test/gravacao\"", String.valueOf(v))))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.linkEncontro").doesNotExist()).andExpect(jsonPath("$.linkGravacao").value("https://example.test/gravacao"));
+
+    // Fuso: "agora" é America/Sao_Paulo, independente do fuso da JVM (suíte também roda com -Duser.timezone=UTC/Asia/Tokyo).
+    // +2 h em Brasília ainda é passado em UTC: uma regressão para UTC recusaria. −1 min em Brasília é futuro em fusos atrás: uma regressão aceitaria.
+    var agoraSp = java.time.LocalDateTime.now(sp).withSecond(0).withNano(0);
+    v = repo.findById(id).orElseThrow().getVersao();
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Online\",\"encontro\":\"" + agoraSp.minusMinutes(1) + "\",\"linkEncontro\":\"" + meet + "\"", String.valueOf(v))))
+      .andExpect(status().isBadRequest());
+    var doisH = agoraSp.plusHours(2);
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Online\",\"encontro\":\"" + doisH + "\",\"linkEncontro\":\"" + meet + "\"", String.valueOf(v))))
+      .andExpect(status().isOk());
+    // Recarga devolve o mesmo horário civil enviado, sem deslocamento de fuso.
+    var relido = json.readTree(mvc.perform(get("/mentorias/minhas").session(entrar("mentoras", mentora.getEmail())))
+      .andReturn().getResponse().getContentAsString()).get(0).get("encontro").asText();
+    assertEquals(doisH, java.time.LocalDateTime.parse(relido));
+
+    // Transição: link legado não-Meet (contrato anterior aceitava qualquer HTTPS) não trava edições não relacionadas.
+    var legado = "https://example.test/encontro";
+    var antiga = repo.findById(id).orElseThrow(); antiga.setLinkEncontro(legado); repo.saveAndFlush(antiga);
+    v = repo.findById(id).orElseThrow().getVersao();
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Online\",\"encontro\":\"" + doisH + "\",\"linkEncontro\":\"" + legado + "\"", String.valueOf(v)).replace("Sintética", "Descrição corrigida")))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.linkEncontro").value(legado)).andExpect(jsonPath("$.descricao").value("Descrição corrigida"));
+    v = repo.findById(id).orElseThrow().getVersao();
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Online\",\"encontro\":\"" + doisH + "\",\"linkEncontro\":\"https://example.test/outra-sala\"", String.valueOf(v))))
+      .andExpect(status().isBadRequest());
+    mvc.perform(put("/mentorias/" + id).session(dona).with(csrf()).contentType("application/json")
+        .content(corpo.apply("\"formato\":\"Presencial\",\"encontro\":\"" + doisH + "\",\"linkEncontro\":\"" + legado + "\"", String.valueOf(v))))
+      .andExpect(status().isBadRequest());
+    // Recusas não apagam o link legado autorizado.
+    mvc.perform(get("/mentorias/minhas").session(dona)).andExpect(jsonPath("$[0].linkEncontro").doesNotExist());
+    mvc.perform(get("/mentorias/" + id + "/conteudo").session(dona)).andExpect(jsonPath("$.linkEncontro").value(legado));
   }
 }

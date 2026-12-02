@@ -36,7 +36,7 @@ import java.time.LocalDate;
 @EntityScan("com.solucao.hipatec.model")
 @EnableJpaRepositories("com.solucao.hipatec.repository")
 @Import({
-        SessaoController.class,
+        SessaoController.class, com.solucao.hipatec.service.AdminService.class, com.solucao.hipatec.service.ContaService.class,
         SecurityConfig.class,
         RecuperacaoSenhaConfig.class,
         EmailService.class,

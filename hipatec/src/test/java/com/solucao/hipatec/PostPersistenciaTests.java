@@ -22,7 +22,10 @@ class PostPersistenciaTests {
             firebase.when(FirebaseDatabase::getInstance).thenReturn(database);
             when(database.getReference()).thenReturn(ref); when(database.getReference(anyString())).thenReturn(ref);
             when(ref.child(anyString())).thenReturn(ref); when(snapshot.child(anyString())).thenReturn(snapshot);
-            when(data.child(anyString())).thenReturn(data); when(data.getChildren()).thenReturn(java.util.List.of());
+            when(data.child(anyString())).thenReturn(data);
+            var marcadores=mock(MutableData.class);
+            when(marcadores.child(anyString())).thenReturn(marcadores);
+            when(data.child("comentariosModerados")).thenReturn(marcadores); when(data.getChildren()).thenReturn(java.util.List.of());
             var post=new Post(); post.setId("post"); post.setAutorId(42); post.setConteudo("Texto");
             when(data.getValue(Post.class)).thenReturn(post); when(data.getValue(Boolean.class)).thenReturn(true);
             when(snapshot.getValue(Post.class)).thenReturn(post);

@@ -32,6 +32,22 @@ public class Perfil {
 
     private String usuario;
 
+    // Chaves globais: o índice único decide inclusive entre transações concorrentes.
+    @jakarta.persistence.Column(unique = true, length = 254)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String emailIdentidade;
+
+    @jakarta.persistence.Column(unique = true, length = 100)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String usuarioIdentidade;
+
+    @jakarta.persistence.PrePersist
+    @jakarta.persistence.PreUpdate
+    private void normalizarIdentidade() {
+        usuarioIdentidade = usuario == null ? null : usuario.trim().toLowerCase(java.util.Locale.ROOT);
+        if (id_estudante == null && id_mentora == null) emailIdentidade = null;
+    }
+
     private String pfp;
 
     private String background;

@@ -41,7 +41,9 @@ public class MentoraService {
         return repository.findById(id).orElse(null);
     }
 
-     @PersistenceContext
+     @Autowired private com.solucao.hipatec.repository.EstudanteRepository outrasContas;
+
+    @PersistenceContext
     private EntityManager entityManager;
 
     @Transactional
@@ -51,13 +53,20 @@ public class MentoraService {
         String valor = identificador.trim();
         var contas = repository.findByEmailIgnoreCase(valor);
         if (contas.isEmpty()) {
-            Perfil perfilUsuario = perfilRepository.buscarMentoraPorUsuario(valor);
+            var candidatos = perfilRepository.buscarUsuarios(valor);
+            if (candidatos.size() != 1)
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "E-mail, usuário ou senha inválidos.");
+            Perfil perfilUsuario = candidatos.get(0);
             if (perfilUsuario != null && perfilUsuario.getId_mentora() != null) {
                 Mentora conta = repository.findById(perfilUsuario.getId_mentora()).orElse(null);
                 contas = conta == null ? List.of() : List.of(conta);
             }
         }
         if (contas.size() != 1) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "E-mail, usuário ou senha inválidos.");
+        var selecionada = contas.get(0);
+        if (!outrasContas.findByEmailIgnoreCase(selecionada.getEmail()).isEmpty()
+                || repository.findByEmailIgnoreCase(selecionada.getEmail()).size() != 1)
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "E-mail, usuário ou senha inválidos.");
         if (contas.stream().anyMatch(conta -> conta.getSenha() != null && conta.getSenha().startsWith("{bcrypt}"))) {
             if (contas.size() != 1 || senha.getBytes(StandardCharsets.UTF_8).length > 72
                     || !passwordEncoder.matches(senha, contas.get(0).getSenha().substring(8))) {
@@ -113,7 +122,9 @@ public class MentoraService {
                 || mentora.getSenha().getBytes(StandardCharsets.UTF_8).length > 72)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Dados de cadastro inválidos.");
         mentora.setEmail(mentora.getEmail().trim().toLowerCase(java.util.Locale.ROOT));
-        if (!repository.findByEmailIgnoreCase(mentora.getEmail()).isEmpty())
+        if (!repository.findByEmailIgnoreCase(mentora.getEmail()).isEmpty()
+                || !outrasContas.findByEmailIgnoreCase(mentora.getEmail()).isEmpty()
+                || !perfilRepository.buscarUsuarios(mentora.getUsuario()).isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cadastro não disponível para estes dados.");
         mentora.setSenha("{bcrypt}" + passwordEncoder.encode(mentora.getSenha()));
         mentora.setAprovada(false);
@@ -127,7 +138,8 @@ public class MentoraService {
 
         Perfil perfil = new Perfil();
 
-        perfil.setUsuario(mentora.getUsuario());
+        perfil.setUsuario(mentora.getUsuario().trim());
+        perfil.setEmailIdentidade(mentora.getEmail());
 
         System.out.println("Usuario: " + mentora.getUsuario());
 

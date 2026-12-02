@@ -17,6 +17,12 @@ import lombok.Setter;
 @NoArgsConstructor
 @AllArgsConstructor
 public class Mentoria {
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.VARBINARY)
+    @jakarta.persistence.Column(length=2097152)
+    private byte[] capa;
+    private String capaRevisao;
+
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -34,6 +40,17 @@ public class Mentoria {
     private String requisicaoId;
 
     private Integer idMentora;
+    @jakarta.persistence.Column(nullable=false)
+    private Integer capacidade = 0;
+    @jakarta.persistence.Column(nullable=false)
+    private String estado = "ABERTA";
+    @jakarta.persistence.Version
+    private Long versao = 0L;
+    private java.time.LocalDateTime encontro;
+    @jakarta.persistence.Column(length=1000)
+    private String linkEncontro;
+    @jakarta.persistence.Column(length=1000)
+    private String linkGravacao;
 
 
 

@@ -36,7 +36,8 @@ public class EstudanteController {
         return service.salvar(estudante);
     }
 
-    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    @ExceptionHandler({org.springframework.dao.DataIntegrityViolationException.class,
+            org.springframework.dao.OptimisticLockingFailureException.class})
     @ResponseStatus(org.springframework.http.HttpStatus.CONFLICT)
     public void cadastroConflitante() {}
 }

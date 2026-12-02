@@ -36,6 +36,18 @@ public class CloudinaryService {
             );
         }
     }
+    /** Publicações exigem imagem decodificável; não altera o contrato de perfil/capa. */
+    public void validarImagemPost(MultipartFile file) {
+        if (!java.util.Set.of("image/png", "image/jpeg").contains(java.util.Objects.toString(file.getContentType(), "")))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Envie uma imagem PNG ou JPEG.");
+        validarImagem(file); // Limita tamanho, formato real e dimensões antes de alocar pixels.
+        try (var input = file.getInputStream()) {
+            if (javax.imageio.ImageIO.read(input) == null) throw new IllegalArgumentException();
+        } catch (Exception error) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Não foi possível ler a imagem. Escolha outro PNG ou JPEG.");
+        }
+    }
+
     public void validarImagem(MultipartFile file) {
         if (file.getSize() > 5 * 1024 * 1024)
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Imagem deve ter até 5 MB.");

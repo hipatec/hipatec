@@ -74,16 +74,16 @@ class DenunciaTests extends EventosTests {
         assertFalse(negada.contains("protocolo"));
         assertEquals(1,repo.findAll().stream().filter(d->d.getPostId().equals(id)).count());
     }
-    @Test void snapshotCabeNaColunaExistenteComTextoMaximoEEscapes() throws Exception {
+    @Test void snapshotIntegralComTextoMaximoEEscapes() throws Exception {
         var id="longo-"+java.util.UUID.randomUUID(); var p=publicacao(id); p.setConteudo("\"\n".repeat(2500));
         var original=publicacao("orig-"+id); original.setConteudo("x".repeat(5000)); p.setRepostOriginalId(original.getId());
         when(posts.recuperar(id)).thenReturn(p); when(posts.recuperar(original.getId())).thenReturn(original);
         enviar(entrar("estudantes",estudante.getEmail()),id,"{\"motivo\":\"spam\"}",201);
         var json=context.getBean(org.springframework.jdbc.core.JdbcTemplate.class).queryForObject("select evidencia from denuncia where post_id=?",String.class,id);
-        assertTrue(json.length()<=5000);
+        assertTrue(json.length()>5000);
         var tree=new tools.jackson.databind.ObjectMapper().readTree(json);
         assertEquals(p.getImagemHash(),tree.path("publicacao").path("imagemHash").asText());
-        assertTrue(tree.path("publicacao").path("conteudoTruncado").asBoolean());
-        assertEquals(64,tree.path("publicacao").path("conteudoHash").asText().length());
+        assertEquals(p.getConteudo(),tree.path("publicacao").path("conteudo").asText());
+        assertEquals(original.getConteudo(),tree.path("original").path("conteudo").asText());
     }
 }

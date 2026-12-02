@@ -40,6 +40,8 @@ public class EstudanteService {
         return repository.findById(id).orElse(null);
     }
 
+    @Autowired private com.solucao.hipatec.repository.MentoraRepository outrasContas;
+
     @PersistenceContext
     private EntityManager entityManager;
 
@@ -50,13 +52,20 @@ public class EstudanteService {
         String valor = identificador.trim();
         var contas = repository.findByEmailIgnoreCase(valor);
         if (contas.isEmpty()) {
-            Perfil perfilUsuario = perfilRepository.buscarEstudantePorUsuario(valor);
+            var candidatos = perfilRepository.buscarUsuarios(valor);
+            if (candidatos.size() != 1)
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "E-mail, usuário ou senha inválidos.");
+            Perfil perfilUsuario = candidatos.get(0);
             if (perfilUsuario != null && perfilUsuario.getId_estudante() != null) {
                 Estudante conta = repository.findById(perfilUsuario.getId_estudante()).orElse(null);
                 contas = conta == null ? List.of() : List.of(conta);
             }
         }
         if (contas.size() != 1) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "E-mail, usuário ou senha inválidos.");
+        var selecionada = contas.get(0);
+        if (!outrasContas.findByEmailIgnoreCase(selecionada.getEmail()).isEmpty()
+                || repository.findByEmailIgnoreCase(selecionada.getEmail()).size() != 1)
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "E-mail, usuário ou senha inválidos.");
         if (contas.stream().anyMatch(conta -> conta.getSenha() != null && conta.getSenha().startsWith("{bcrypt}"))) {
             if (contas.size() != 1 || senha.getBytes(StandardCharsets.UTF_8).length > 72
                     || !passwordEncoder.matches(senha, contas.get(0).getSenha().substring(8))) {
@@ -110,7 +119,9 @@ public class EstudanteService {
                 || estudante.getSenha().getBytes(StandardCharsets.UTF_8).length > 72)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Dados de cadastro inválidos.");
         estudante.setEmail(estudante.getEmail().trim().toLowerCase(java.util.Locale.ROOT));
-        if (!repository.findByEmailIgnoreCase(estudante.getEmail()).isEmpty())
+        if (!repository.findByEmailIgnoreCase(estudante.getEmail()).isEmpty()
+                || !outrasContas.findByEmailIgnoreCase(estudante.getEmail()).isEmpty()
+                || !perfilRepository.buscarUsuarios(estudante.getUsuario()).isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cadastro não disponível para estes dados.");
         estudante.setSenha("{bcrypt}" + passwordEncoder.encode(estudante.getSenha()));
 
@@ -123,7 +134,8 @@ public class EstudanteService {
 
         Perfil perfil = new Perfil();
 
-        perfil.setUsuario(estudante.getUsuario());
+        perfil.setUsuario(estudante.getUsuario().trim());
+        perfil.setEmailIdentidade(estudante.getEmail());
 
         System.out.println("Usuario: " + estudante.getUsuario());
 

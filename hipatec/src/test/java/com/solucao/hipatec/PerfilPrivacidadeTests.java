@@ -14,13 +14,25 @@ import static org.mockito.Mockito.*;
 
 class PerfilPrivacidadeTests {
     @Test
+    void servicoGenericoTambemRejeitaSenhaAntesDePersistir() {
+        var perfis = mock(PerfilRepository.class);
+        var service = new PerfilService(perfis);
+        for (var role : new String[]{"estudantes", "mentoras"}) {
+            var erro = assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                service.atualizarPerfil(role, 1, "Nome", "usuario", "Bio", null, "NovaSenha123!", null, null, null));
+            assertEquals(400, erro.getStatusCode().value());
+        }
+        verifyNoInteractions(perfis);
+    }
+
+    @Test
     void mesmoIdNumericoEmRolesDiferentesNaoEhDono() {
         var estudantes = mock(EstudanteRepository.class);
         var mentoras = mock(MentoraRepository.class);
         var perfis = mock(PerfilRepository.class);
         var service = new PerfilService(perfis);
         ReflectionTestUtils.setField(service,"posts",mock(org.springframework.beans.factory.ObjectProvider.class));
-        ReflectionTestUtils.setField(service, "acesso", new Acesso(estudantes, mentoras, perfis));
+        ReflectionTestUtils.setField(service, "acesso", new Acesso(estudantes, mentoras, perfis, mock(com.solucao.hipatec.repository.AdministradorRepository.class)));
         ReflectionTestUtils.setField(service, "perfilRepository", perfis);
         ReflectionTestUtils.setField(service, "estudanteRepository", estudantes);
         ReflectionTestUtils.setField(service, "mentoraRepository", mentoras);
@@ -30,6 +42,7 @@ class PerfilPrivacidadeTests {
         when(perfis.buscarPorMentora(1)).thenReturn(p);
         var e = new Estudante(); e.setEmail("aluna@example.test");
         var m = new Mentora(); m.setEmail("mentora@example.test");
+        e.setDataNascimento(java.time.LocalDate.of(1990, 5, 17)); m.setDataNascimento(e.getDataNascimento());
         when(estudantes.findById(1)).thenReturn(java.util.Optional.of(e));
         when(mentoras.findById(1)).thenReturn(java.util.Optional.of(m));
         try {
@@ -41,6 +54,9 @@ class PerfilPrivacidadeTests {
                 var publico = service.buscarPerfil(outroRole, 1);
                 assertEquals(PerfilDTO.class, publico.getClass());
                 assertFalse(new tools.jackson.databind.ObjectMapper().valueToTree(publico).has("email"));
+                assertFalse(new tools.jackson.databind.ObjectMapper().valueToTree(publico).has("dataNascimento"));
+                assertFalse(new tools.jackson.databind.ObjectMapper().valueToTree(e).has("dataNascimento"));
+                assertFalse(new tools.jackson.databind.ObjectMapper().valueToTree(m).has("dataNascimento"));
             }
         } finally { SecurityContextHolder.clearContext(); }
     }

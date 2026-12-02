@@ -27,7 +27,8 @@ assert a.call('GET',base+'/interacoes')['likesCount']==1
 assert not b.call('GET',base+'/interacoes')['curtidoUsuario']
 a.call('DELETE',base+'/like');a.call('DELETE',base+'/like')
 assert a.call('GET',base+'/interacoes')['likesCount']==0
-comment={'texto':'Comentário real','autorId':9999,'autorNome':'Forjado','requisicaoId':str(uuid.uuid4())}
+a.call('POST',base+'/comment',{'texto':'Forjado','autorId':9999,'autorNome':'Forjado'},expected=403)
+comment={'texto':'Comentário real','requisicaoId':str(uuid.uuid4())}
 a.call('POST',base+'/comment',comment);a.call('POST',base+'/comment',comment)
 comments=a.call('GET',base+'/comments');assert len(comments)==1 and comments[0]['autorId']==post['autorId'] and comments[0]['autorNome']!='Forjado'
 for _ in range(2): a.call('POST',base+'/repost',{})

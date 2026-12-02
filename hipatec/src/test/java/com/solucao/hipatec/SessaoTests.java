@@ -43,7 +43,7 @@ class SessaoTests {
   @EnableAutoConfiguration
   @EntityScan("com.solucao.hipatec.model")
   // @EnableJpaRepositories("com.solucao.hipatec.repository")
-  @Import({ SecurityConfig.class, CloudinaryConfig.class, SessaoController.class, EstudanteController.class, MentoraController.class,
+  @Import({ SecurityConfig.class, CloudinaryConfig.class, SessaoController.class, com.solucao.hipatec.service.AdminService.class, com.solucao.hipatec.service.ContaService.class, EstudanteController.class, MentoraController.class,
       EstudanteService.class, MentoraService.class, PerfilController.class, PerfilService.class,
       PostController.class, MentoriaController.class, MentoriaService.class, HomeController.class,
       SeguimentoController.class })
@@ -97,6 +97,8 @@ class SessaoTests {
 
   @BeforeEach
   void preparar() {
+    // Cada caso tem sua própria janela; testes de limite mantêm as 20 tentativas dentro do caso.
+    org.springframework.test.util.ReflectionTestUtils.setField(context.getBean(SessaoController.class), "tentativas", new LimiteTentativas());
     mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
     seguimentos.deleteAll();
     perfis.deleteAll();
@@ -126,11 +128,40 @@ class SessaoTests {
         .getSession(false);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"estudantes", "mentoras", "administradores"})
+  void perfilGenericoSomenteGetPreservaSeguimento(String role) throws Exception {
+    var mentora = criarMentora();
+    String email = role.equals("mentoras") ? mentora.getEmail() : estudante.getEmail();
+    var admins = context.getBean(AdministradorRepository.class);
+    if (role.equals("administradores")) {
+      admins.deleteAll();
+      var admin = new Administrador(); admin.setEmail("s1-admin@example.test");
+      admin.setSenha(estudante.getSenha()); admins.saveAndFlush(admin); email = admin.getEmail();
+    }
+    var session = entrar(role, email);
+    mvc.perform(get("/perfil").session(session)).andExpect(status().isOk());
+    long antes = perfis.count();
+    mvc.perform(post("/perfil").session(session).with(csrf()).contentType("application/json")
+        .content("{\"usuario\":\"perfil-injetado\"}"))
+        .andExpect(status().isNotFound()); // denyAll oculta rotas não declaradas; CSRF é válido.
+    assertEquals(antes, perfis.count());
+    var destino = perfis.findAll().stream().filter(p -> role.equals("estudantes")
+        ? p.getId_mentora() != null : p.getId_estudante() != null).findFirst().orElseThrow().getId();
+    var seguir = mvc.perform(post("/perfil/" + destino + "/seguir").session(session).with(csrf()));
+    if (role.equals("administradores")) seguir.andExpect(status().isForbidden());
+    else {
+      seguir.andExpect(status().isOk()).andExpect(jsonPath("$.seguindo").value(true));
+      mvc.perform(delete("/perfil/" + destino + "/seguir").session(session).with(csrf()))
+          .andExpect(status().isOk()).andExpect(jsonPath("$.seguindo").value(false));
+    }
+  }
+
   @Test
   void visitanteNaoPodeListarDadosDeContas() throws Exception {
     mvc.perform(get("/estudantes")).andExpect(status().isUnauthorized());
     mvc.perform(get("/perfil/estudantes/" + estudante.getId())).andExpect(status().isUnauthorized());
-    mvc.perform(get("/posts")).andExpect(status().isOk());
+    mvc.perform(get("/posts")).andExpect(status().isUnauthorized());
   }
 
   @Test
@@ -169,16 +200,16 @@ class SessaoTests {
   }
 
   @Test
-  void mentoraPendenteNaoEntraEAprovacaoRevogadaEncerraSessao() throws Exception {
+  void mentoraPendenteRecebeEscopoRestritoEAprovacaoRevogadaEncerraSessao() throws Exception {
     var mentora = new Mentora();
     mentora.setEmail("mentora@example.test");
     mentora.setSenha(estudante.getSenha());
     mentora = mentoras.save(mentora);
     mvc.perform(post("/auth/login").with(csrf()).contentType("application/json")
         .content("{\"role\":\"mentoras\",\"email\":\"mentora@example.test\",\"senha\":\"TesteLocal123!\"}"))
-        .andExpect(status().isForbidden());
+        .andExpect(status().isOk()).andExpect(jsonPath("$.escopo").value("EXCLUSAO_RESTRITA"));
     mentora.setAprovada(true);
-    mentoras.save(mentora);
+    mentora = mentoras.save(mentora);
     var session = entrar("mentoras", mentora.getEmail());
     mvc.perform(get("/auth/session").session(session)).andExpect(status().isOk());
     mentora.setAprovada(false);
@@ -199,13 +230,15 @@ class SessaoTests {
     for (String role : new String[] { "estudantes", "mentoras" }) {
       mvc.perform(post("/" + role).with(csrf()).contentType("application/json").content(
           """
-              {"nome":"Nova","email":"nova@example.test","usuario":"nova","senha":"TesteLocal123!","dataNascimento":"2000-01-01","aprovada":true}
-              """))
+              {"nome":"Nova","email":"nova-%s@example.test","usuario":"nova-%s","senha":"TesteLocal123!","dataNascimento":"2000-01-01","aprovada":true}
+              """.formatted(role, role)))
           .andExpect(status().isOk()).andExpect(jsonPath("$.senha").doesNotExist());
     }
     assertTrue(encoder.matches("TesteLocal123!",
-        estudantes.findByEmailIgnoreCase("nova@example.test").get(0).getSenha().substring(8)));
-    assertFalse(mentoras.findByEmailIgnoreCase("nova@example.test").get(0).getAprovada());
+        estudantes.findByEmailIgnoreCase("nova-estudantes@example.test").get(0).getSenha().substring(8)));
+    var novaMentora = mentoras.findByEmailIgnoreCase("nova-mentoras@example.test").get(0);
+    assertTrue(encoder.matches("TesteLocal123!", novaMentora.getSenha().substring(8)));
+    assertFalse(novaMentora.getAprovada());
   }
 
   @Test
@@ -299,7 +332,7 @@ class SessaoTests {
         .POST(java.net.http.HttpRequest.BodyPublishers.ofString("""
             {"role":"mentoras","email":"pendente@example.test","senha":"TesteLocal123!"}
             """)).build();
-    assertEquals(403, client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode());
+    assertEquals(200, client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode());
   }
 
   @Test
@@ -353,15 +386,114 @@ class SessaoTests {
         .andExpect(jsonPath("$.biografia").value("Bio preservada"))
         .andExpect(jsonPath("$.senha").doesNotExist());
     var outraSessao = entrar("estudantes", "novo@example.test");
-    mvc.perform(put("/perfil/estudantes/" + estudante.getId()).session(session).with(csrf())
-        .param("nome", "Nome confirmado").param("usuario", "aluna").param("biografia", "Bio preservada")
-        .param("novaSenha", "NovaFixture123!"))
-        .andExpect(status().isOk()).andExpect(jsonPath("$.senha").doesNotExist());
+    mvc.perform(post("/perfil/estudantes/" + estudante.getId()).session(session).with(csrf())
+        .contentType("application/json").content("{\"senhaAtual\":\"TesteLocal123!\",\"novaSenha\":\"NovaFixture123!\",\"confirmacao\":\"NovaFixture123!\"}"))
+        .andExpect(status().isNoContent());
     assertTrue(encoder.matches("NovaFixture123!", estudantes.findById(estudante.getId()).orElseThrow().getSenha().substring(8)));
     mvc.perform(get("/auth/csrf").session(session).header("Origin", "http://localhost:8100"))
         .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:8100"))
         .andExpect(jsonPath("$.token").isNotEmpty());
     mvc.perform(get("/auth/session").session(outraSessao)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void perfilGenericoRejeitaSenhaSemPersistirDados() throws Exception {
+    var session = entrar("estudantes", estudante.getEmail());
+    var hash = estudante.getSenha();
+    mvc.perform(put("/perfil/estudantes/" + estudante.getId()).session(session).with(csrf())
+        .param("nome", "Não persistir").param("usuario", "aluna").param("biografia", "")
+        .param("novaSenha", "NovaFixture123!"))
+        .andExpect(status().isBadRequest());
+    var atual = estudantes.findById(estudante.getId()).orElseThrow();
+    assertEquals(hash, atual.getSenha()); assertEquals("Aluna", atual.getNome());
+  }
+
+  @Test
+  void nascimentoNaoPodeSerAlteradoNaPersistencia() {
+    var data = java.time.LocalDate.of(1990, 5, 17);
+    var e = new Estudante(); e.setNome("Nascimento"); e.setEmail("birth@example.test"); e.setDataNascimento(data);
+    e = estudantes.saveAndFlush(e); e.setDataNascimento(data.plusDays(1)); estudantes.saveAndFlush(e);
+    assertEquals(data, estudantes.findById(e.getId()).orElseThrow().getDataNascimento());
+    var m = new Mentora(); m.setNome("Nascimento"); m.setEmail("birth-mentora@example.test"); m.setDataNascimento(data);
+    m = mentoras.saveAndFlush(m); m.setDataNascimento(null); mentoras.saveAndFlush(m);
+    assertEquals(data, mentoras.findById(m.getId()).orElseThrow().getDataNascimento());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"estudantes", "mentoras"})
+  void nascimentoPrivadoImutavelESenhaSeparada(String role) throws Exception {
+    var data = java.time.LocalDate.of(1990, 5, 17);
+    Integer id;
+    String email = role + "@example.test";
+    if (role.equals("estudantes")) {
+      var e = new Estudante(); e.setNome("Titular"); e.setEmail(email); e.setDataNascimento(data);
+      e.setSenha("{bcrypt}" + encoder.encode("TesteLocal123!")); id = estudantes.saveAndFlush(e).getId();
+    } else {
+      var m = new Mentora(); m.setNome("Titular"); m.setEmail(email); m.setDataNascimento(data); m.setAprovada(true);
+      m.setSenha("{bcrypt}" + encoder.encode("TesteLocal123!")); id = mentoras.saveAndFlush(m).getId();
+    }
+    var p = new Perfil(); p.setUsuario("titular"); p.setBiografia("Bio");
+    if (role.equals("estudantes")) p.setId_estudante(id); else p.setId_mentora(id);
+    p = perfis.saveAndFlush(p);
+    var propria = entrar(role, email); var terceira = entrar("estudantes", estudante.getEmail());
+    String url = "/perfil/" + role + "/" + id;
+    mvc.perform(get(url).session(propria)).andExpect(jsonPath("$.dataNascimento").value("1990-05-17"));
+    mvc.perform(get(url).session(terceira)).andExpect(jsonPath("$.dataNascimento").doesNotExist());
+    mvc.perform(get("/perfil")).andExpect(status().isUnauthorized());
+    mvc.perform(get("/perfil").session(terceira)).andExpect(status().isOk()).andExpect(jsonPath("$..dataNascimento").isEmpty());
+    mvc.perform(put(url).session(propria).with(csrf()).param("nome", "Titular").param("usuario", "titular")
+        .param("biografia", "Bio").param("dataNascimento", "2000-01-01"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.dataNascimento").value("1990-05-17"));
+    String body = "{\"senhaAtual\":\"TesteLocal123!\",\"novaSenha\":\"NovaFixture123!\",\"confirmacao\":\"NovaFixture123!\",\"nome\":\"Ignorar\",\"dataNascimento\":\"2000-01-01\"}";
+    mvc.perform(post(url).session(terceira).with(csrf()).contentType("application/json").content(body)).andExpect(status().isForbidden());
+    mvc.perform(post(url).session(propria).contentType("application/json").content(body)).andExpect(status().isForbidden());
+    for (String invalido : new String[]{body.replace("TesteLocal123!", "Errada123!"), body.replace("NovaFixture123!", "curta"), body.replace("NovaFixture123!", "é".repeat(37)), body.replace("\"confirmacao\":\"NovaFixture123!\"", "\"confirmacao\":\"outra\"")}) {
+      mvc.perform(post(url).session(propria).with(csrf()).contentType("application/json").content(invalido))
+          .andExpect(status().is4xxClientError());
+    }
+    mvc.perform(post(url).session(propria).with(csrf()).contentType("application/json").content(body)).andExpect(status().isNoContent());
+    if (role.equals("estudantes")) {
+      var atual = estudantes.findById(id).orElseThrow(); assertEquals("Titular", atual.getNome()); assertEquals(email, atual.getEmail()); assertEquals(data, atual.getDataNascimento());
+      assertTrue(encoder.matches("NovaFixture123!", atual.getSenha().substring(8)));
+    } else {
+      var atual = mentoras.findById(id).orElseThrow(); assertEquals("Titular", atual.getNome()); assertEquals(email, atual.getEmail()); assertEquals(data, atual.getDataNascimento());
+      assertTrue(encoder.matches("NovaFixture123!", atual.getSenha().substring(8)));
+    }
+    assertEquals("Bio", perfis.findById(p.getId()).orElseThrow().getBiografia());
+    mvc.perform(get("/auth/session").session(propria)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void nascimentoLegadoNuloNaoEhFabricadoNemPreenchidoPorUpdate() throws Exception {
+    var session = entrar("estudantes", estudante.getEmail());
+    mvc.perform(get("/perfil/estudantes/" + estudante.getId()).session(session))
+        .andExpect(jsonPath("$.dataNascimento").value(org.hamcrest.Matchers.nullValue()));
+    estudante.setDataNascimento(java.time.LocalDate.of(2000, 1, 1)); estudantes.saveAndFlush(estudante);
+    assertNull(estudantes.findById(estudante.getId()).orElseThrow().getDataNascimento());
+    var m = new Mentora(); m.setEmail("legacy@example.test"); m = mentoras.saveAndFlush(m);
+    m.setDataNascimento(java.time.LocalDate.of(2000, 1, 1)); mentoras.saveAndFlush(m);
+    assertNull(mentoras.findById(m.getId()).orElseThrow().getDataNascimento());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"estudantes", "mentoras"})
+  void limiteSenhaAtualNaoMudaHashNaVigesimaPrimeiraTentativa(String role) throws Exception {
+    Integer id = estudante.getId(); String email = estudante.getEmail(); String hash = estudante.getSenha();
+    if (role.equals("mentoras")) {
+      var m = new Mentora(); m.setNome("Titular"); m.setEmail("limite@example.test"); m.setAprovada(true); m.setSenha(hash);
+      m = mentoras.saveAndFlush(m); id = m.getId(); email = m.getEmail();
+    }
+    var sessao = entrar(role, email);
+    for (int n = 1; n <= 21; n++) {
+      String ipTentativa = (role.equals("estudantes") ? "203.0.113." : "203.0.114.") + n;
+      String atual = n <= 20 ? "Errada123!" : "TesteLocal123!";
+      mvc.perform(post("/perfil/" + role + "/" + id).session(sessao).with(csrf())
+          .with(r -> { r.setRemoteAddr(ipTentativa); return r; }).contentType("application/json")
+          .content("{\"senhaAtual\":\"" + atual + "\",\"novaSenha\":\"Nova123!\",\"confirmacao\":\"Nova123!\"}"))
+          .andExpect(n <= 20 ? status().isForbidden() : status().isTooManyRequests());
+    }
+    assertEquals(hash, role.equals("estudantes") ? estudantes.findById(id).orElseThrow().getSenha() : mentoras.findById(id).orElseThrow().getSenha());
+    mvc.perform(get("/auth/session").session(sessao)).andExpect(status().isOk());
   }
 
   @Test
@@ -386,9 +518,14 @@ class SessaoTests {
     mvc.perform(delete("/posts/fixture/like").session(session).with(csrf())).andExpect(status().isOk());
     verify(posts).descurtir("fixture", perfilId);
     mvc.perform(get("/posts/fixture/interacoes").session(session)).andExpect(jsonPath("$.curtidoUsuario").value(true));
-    mvc.perform(get("/posts/fixture/interacoes")).andExpect(jsonPath("$.curtidoUsuario").value(false));
+    mvc.perform(get("/posts/fixture/interacoes")).andExpect(status().isUnauthorized());
+    verify(posts, never()).interacoes("fixture", null);
     mvc.perform(post("/posts/fixture/comment").session(session).with(csrf()).contentType("application/json")
         .content("{\"texto\":\"Comentário fixture\",\"autorId\":999}"))
+        .andExpect(status().isForbidden());
+    verify(posts, never()).comentar(anyString(), any());
+    mvc.perform(post("/posts/fixture/comment").session(session).with(csrf()).contentType("application/json")
+        .content("{\"texto\":\"Comentário fixture\"}"))
         .andExpect(status().isOk());
     verify(posts).comentar(eq("fixture"), argThat(c -> c.getAutorId().equals(perfilId) && c.getAutorNome().equals("aluna")));
     mvc.perform(post("/posts/fixture/comment").session(session).with(csrf()).contentType("application/json")
@@ -407,7 +544,7 @@ class SessaoTests {
 
   int atualizarEmail(String role, Integer id, MockHttpSession session, String email) throws Exception {
     return mvc.perform(put("/perfil/" + role + "/" + id).session(session).with(csrf())
-        .param("nome", "Nome").param("usuario", "usuario").param("biografia", "")
+        .param("nome", "Nome").param("usuario", role + "-" + id).param("biografia", "")
         .param("email", email)).andReturn().getResponse().getStatus();
   }
 
@@ -496,4 +633,16 @@ class SessaoTests {
 
   @MockitoBean
   com.cloudinary.Cloudinary cloudinaryClient;
+  @Test
+  void trocaSenhaRealSeguidaDeLogoutRevogadoEncerraIdempotentemente() throws Exception {
+    var session = entrar("estudantes", estudante.getEmail());
+    mvc.perform(post("/perfil/estudantes/" + estudante.getId()).session(session).with(csrf())
+        .contentType("application/json").content("""
+        {"senhaAtual":"TesteLocal123!","novaSenha":"NovaFixture123!","confirmacao":"NovaFixture123!"}
+        """)).andExpect(status().isNoContent());
+    mvc.perform(post("/auth/logout").session(session).with(csrf())).andExpect(status().isNoContent());
+    assertTrue(session.isInvalid());
+    mvc.perform(post("/auth/logout").with(csrf())).andExpect(status().isNoContent());
+    mvc.perform(get("/posts")).andExpect(status().isUnauthorized());
+  }
 }

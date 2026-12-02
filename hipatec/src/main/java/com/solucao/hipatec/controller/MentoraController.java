@@ -34,7 +34,8 @@ public class MentoraController {
     }
 
     // LOGIN
-    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    @ExceptionHandler({org.springframework.dao.DataIntegrityViolationException.class,
+            org.springframework.dao.OptimisticLockingFailureException.class})
     @ResponseStatus(org.springframework.http.HttpStatus.CONFLICT)
     public void cadastroConflitante() {}
 }

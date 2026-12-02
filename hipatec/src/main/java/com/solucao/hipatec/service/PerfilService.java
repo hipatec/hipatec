@@ -49,6 +49,10 @@ public class PerfilService {
         return perfis;
     }
 
+    public List<Perfil> sugestoes() {
+        return repository.sugestoes(acesso.perfil().getId());
+    }
+
     public Perfil salvar(Perfil perfil) {
         return repository.save(perfil);
     }
@@ -86,8 +90,10 @@ public class PerfilService {
             Estudante estudante = estudanteRepository.findById(id).orElseThrow();
 
             dto.setNome(estudante.getNome());
-            if (dto instanceof com.solucao.hipatec.dto.PerfilConfiguracoesDTO configuracoes)
+            if (dto instanceof com.solucao.hipatec.dto.PerfilConfiguracoesDTO configuracoes) {
                 configuracoes.setEmail(estudante.getEmail());
+                configuracoes.setDataNascimento(estudante.getDataNascimento());
+            }
 
         } else {
 
@@ -96,8 +102,10 @@ public class PerfilService {
             Mentora mentora = mentoraRepository.findById(id).orElseThrow();
 
             dto.setNome(mentora.getNome());
-            if (dto instanceof com.solucao.hipatec.dto.PerfilConfiguracoesDTO configuracoes)
+            if (dto instanceof com.solucao.hipatec.dto.PerfilConfiguracoesDTO configuracoes) {
                 configuracoes.setEmail(mentora.getEmail());
+                configuracoes.setDataNascimento(mentora.getDataNascimento());
+            }
         }
 
         dto.setId(perfil.getId());
@@ -109,8 +117,18 @@ public class PerfilService {
         dto.setNum_publicacoes(publicacoes(perfil.getId()));
         dto.setPfp(perfil.getPfp());
         dto.setBackground(perfil.getBackground());
+        dto.setVersao(versao(dto));
 
         return dto;
+    }
+
+    static String versao(PerfilDTO p) {
+        String campos = java.util.stream.Stream.of(p.getNome(), p.getUsuario(), p.getBiografia(), p.getPfp(), p.getBackground())
+                .map(v -> v == null ? "" : v).collect(java.util.stream.Collectors.joining("\u0000"));
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(campos.getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0, 16);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
     @jakarta.transaction.Transactional
@@ -123,27 +141,37 @@ public class PerfilService {
             String email,
             String novaSenha,
             MultipartFile pfp,
-            MultipartFile background
+            MultipartFile background,
+            String versaoBase
         ) {
 
         if (!"estudantes".equals(role) && !"mentoras".equals(role))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST);
         if (email != null && (email.length() > 254 || !email.matches("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "E-mail inválido.");
-        boolean trocarSenha = novaSenha != null && !novaSenha.isEmpty();
-        if (trocarSenha && (novaSenha.isBlank() || novaSenha.length() < 8 || novaSenha.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72))
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Senha deve ter pelo menos 8 caracteres e no máximo 72 bytes.");
+        if (novaSenha != null && !novaSenha.isEmpty())
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Use a alteração de senha separada dos dados pessoais.");
+        if (versaoBase != null) {
+            // Trava a linha do perfil até o commit e confere a versão ANTES de qualquer upload: um envio atrasado
+            // (ex.: o original de um "salvar de novo" após prazo esgotado) não sobrescreve o mais novo nem envia arquivo.
+            entityManager.createQuery("select p from Perfil p where " + ("estudantes".equals(role) ? "p.id_estudante" : "p.id_mentora") + " = :id", Perfil.class)
+                    .setParameter("id", id).setLockMode(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+                    .getResultStream().findFirst()
+                    .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+            if (!versaoBase.equals(buscarPerfil(role, id).getVersao()))
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Perfil alterado por outra operação. Releia antes de salvar.");
+        }
+        var colisaoUsuario = perfilRepository.buscarUsuarios(usuario).stream().anyMatch(p ->
+                !("estudantes".equals(role) ? id.equals(p.getId_estudante()) : id.equals(p.getId_mentora())));
+        if (colisaoUsuario)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Usuário indisponível.");
         if (email != null) {
-            // Uma linha comum serializa ajustes de e-mail entre roles e instâncias.
-            // O lock dura até o commit; não depende de sincronização apenas nesta JVM.
-            entityManager.createQuery("select p from Perfil p order by p.id", Perfil.class)
-                    .setMaxResults(1).setLockMode(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
-                    .getSingleResult();
             boolean estudanteDuplicado = estudanteRepository.findByEmailIgnoreCase(email).stream()
                     .anyMatch(c -> !"estudantes".equals(role) || !c.getId().equals(id));
             boolean mentoraDuplicada = mentoraRepository.findByEmailIgnoreCase(email).stream()
                     .anyMatch(c -> !"mentoras".equals(role) || !c.getId().equals(id));
-            if (estudanteDuplicado || mentoraDuplicada) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "E-mail indisponível.");
+            if (estudanteDuplicado || mentoraDuplicada)
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "E-mail indisponível.");
         }
         Perfil perfil;
 
@@ -156,7 +184,7 @@ public class PerfilService {
 
             estudante.setNome(nome);
             if (email != null) estudante.setEmail(email.trim().toLowerCase(java.util.Locale.ROOT));
-            if (trocarSenha) estudante.setSenha("{bcrypt}" + encoder.encode(novaSenha));
+
 
             estudanteRepository.save(estudante);
 
@@ -169,7 +197,7 @@ public class PerfilService {
 
             mentora.setNome(nome);
             if (email != null) mentora.setEmail(email.trim().toLowerCase(java.util.Locale.ROOT));
-            if (trocarSenha) mentora.setSenha("{bcrypt}" + encoder.encode(novaSenha));
+
 
             mentoraRepository.save(mentora);
         }
@@ -177,7 +205,8 @@ public class PerfilService {
         if (nome == null || nome.isBlank() || nome.length() > 100 || usuario == null || usuario.isBlank()
                 || usuario.length() > 100 || biografia == null || biografia.length() > 255)
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Dados de perfil inválidos.");
-        perfil.setUsuario(usuario);
+        perfil.setUsuario(usuario.trim());
+        if (email != null) perfil.setEmailIdentidade(email.trim().toLowerCase(java.util.Locale.ROOT));
         perfil.setBiografia(biografia);
 
         if (pfp != null && !pfp.isEmpty()) {
@@ -197,6 +226,33 @@ public class PerfilService {
         perfilRepository.save(perfil);
 
         return buscarPerfil(role, id);
+    }
+
+    @jakarta.transaction.Transactional
+    public void alterarSenha(String role, Integer id, String senhaAtual, String novaSenha, String confirmacao) {
+        if (!acesso.proprio(role, id) || !("estudantes".equals(role) || "mentoras".equals(role)))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN);
+        if (senhaAtual == null || senhaAtual.isBlank() || senhaAtual.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72
+                || novaSenha == null || novaSenha.isBlank() || novaSenha.length() < 8
+                || novaSenha.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72 || !novaSenha.equals(confirmacao))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Confira os campos de senha.");
+        // A versão de credenciais impede duas alterações concorrentes de vencerem com a mesma senha atual.
+        if ("estudantes".equals(role)) {
+            var conta = estudanteRepository.findById(id).orElseThrow();
+            conferirSenha(senhaAtual, conta.getSenha());
+            conta.setSenha("{bcrypt}" + encoder.encode(novaSenha));
+            estudanteRepository.saveAndFlush(conta);
+        } else {
+            var conta = mentoraRepository.findById(id).orElseThrow();
+            conferirSenha(senhaAtual, conta.getSenha());
+            conta.setSenha("{bcrypt}" + encoder.encode(novaSenha));
+            mentoraRepository.saveAndFlush(conta);
+        }
+    }
+
+    private void conferirSenha(String senhaAtual, String hash) {
+        if (hash == null || !hash.startsWith("{bcrypt}") || !encoder.matches(senhaAtual, hash.substring(8)))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "Não foi possível autorizar a alteração.");
     }
 
 }

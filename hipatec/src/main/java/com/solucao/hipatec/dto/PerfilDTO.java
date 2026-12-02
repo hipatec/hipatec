@@ -21,4 +21,7 @@ public class PerfilDTO {
 
     // Usuário
     private String nome;
+
+    // Impressão dos campos editáveis; o editor a devolve como versaoBase para não sobrescrever gravação mais nova.
+    private String versao;
 }

@@ -14,6 +14,7 @@ import java.util.List;
 public class PerfilController {
 
     private final PerfilService service;
+    private final com.solucao.hipatec.config.LimiteTentativas tentativasSenha = new com.solucao.hipatec.config.LimiteTentativas();
 
     public PerfilController(PerfilService service) {
         this.service = service;
@@ -22,6 +23,11 @@ public class PerfilController {
     @GetMapping
     public List<Perfil> listar() {
         return service.listar();
+    }
+
+    @GetMapping("/sugestoes")
+    public List<Perfil> sugestoes() {
+        return service.sugestoes();
     }
 
     @PostMapping
@@ -57,7 +63,9 @@ public class PerfilController {
 
             @RequestParam(required = false) MultipartFile pfp,
 
-            @RequestParam(required = false) MultipartFile background
+            @RequestParam(required = false) MultipartFile background,
+
+            @RequestParam(required = false) String versaoBase
 
     ) {
 
@@ -70,6 +78,22 @@ public class PerfilController {
                 email,
                 novaSenha,
                 pfp,
-                background);
+                background,
+                versaoBase);
     }
+    public record AlteracaoSenha(String senhaAtual, String novaSenha, String confirmacao) {}
+
+    @org.springframework.security.access.prepost.PreAuthorize("@acesso.proprio(#role, #id)")
+    @PostMapping("/{role}/{id}")
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+    public void alterarSenha(@PathVariable String role, @PathVariable Integer id, @RequestBody AlteracaoSenha dados,
+            jakarta.servlet.http.HttpServletRequest request) {
+        tentativasSenha.limitar("ip:" + request.getRemoteAddr(), "conta:" + role + ":" + id);
+        service.alterarSenha(role, id, dados.senhaAtual(), dados.novaSenha(), dados.confirmacao());
+    }
+
+    @org.springframework.web.bind.annotation.ExceptionHandler({org.springframework.dao.DataIntegrityViolationException.class,
+            org.springframework.dao.OptimisticLockingFailureException.class})
+    @org.springframework.web.bind.annotation.ResponseStatus(org.springframework.http.HttpStatus.CONFLICT)
+    public void conflitoConcorrente() {}
 }

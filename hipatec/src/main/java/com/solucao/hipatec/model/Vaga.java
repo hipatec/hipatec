@@ -68,6 +68,12 @@ public class Vaga {
     @Column(length = 1000)
     private String url;
 
+    @Column(name = "autor_id")
+    private Integer autorId;
+
+    @Column(name = "autor_role", length = 30)
+    private String autorRole;
+
     @Column(nullable = false)
     private Boolean ativa = true;
 }

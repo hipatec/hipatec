@@ -8,4 +8,5 @@ import lombok.Setter;
 @Setter
 public class PerfilConfiguracoesDTO extends PerfilDTO {
     private String email;
+    private java.time.LocalDate dataNascimento;
 }

@@ -23,7 +23,7 @@ public class IntegracaoRealLocal {
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods=false) @EnableAutoConfiguration(exclude=org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration.class)
     @EntityScan("com.solucao.hipatec.model")
     @EnableJpaRepositories("com.solucao.hipatec.repository")
-    @Import({SecurityConfig.class, SessaoController.class, EstudanteController.class, MentoraController.class,
+    @Import({ComentarioMidiaController.class, ComentarioMidiaService.class, PostMultipartConfig.class, SecurityConfig.class, SessaoController.class, com.solucao.hipatec.service.AdminService.class, com.solucao.hipatec.service.ContaService.class, AdminController.class, EstudanteController.class, MentoraController.class,
         EstudanteService.class, MentoraService.class, PerfilController.class, PerfilService.class,
         SeguimentoController.class, EventoController.class, EventoService.class, PostController.class,
         MentoriaController.class, MentoriaService.class, CursoController.class, CursoService.class, DenunciaController.class, DenunciaService.class})
@@ -49,9 +49,9 @@ public class IntegracaoRealLocal {
                     try {
                         var pasta=pasta();
                         java.nio.file.Files.createDirectories(pasta);
-                        var nome=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(file.getBytes()))+".png";
+                        var nome=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(file.getBytes()))+("image/jpeg".equals(file.getContentType()) ? ".jpg" : ".png");
                         java.nio.file.Files.write(pasta.resolve(nome),file.getBytes());
-                        return "http://127.0.0.1:18086/test-media/"+nome;
+                        return org.springframework.web.servlet.support.ServletUriComponentsBuilder.fromCurrentContextPath().path("/test-media/"+nome).toUriString();
                     } catch(Exception e) { throw new IllegalStateException("Adapter local de upload falhou.",e); }
                 }
             };

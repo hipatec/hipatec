@@ -8,7 +8,7 @@ import java.util.concurrent.*;
 class RtdbSdkTests {
  @Test void transacaoRealRepetida() throws Exception {
   var host=System.getenv("FIREBASE_DATABASE_EMULATOR_HOST");
-  assertTrue(java.util.Set.of("127.0.0.1:18900","127.0.0.1:18901").contains(host));
+  assertTrue(java.util.Set.of("127.0.0.1:18900","127.0.0.1:18901","127.0.0.1:18924","127.0.0.1:18927").contains(host));
   var app=FirebaseApp.initializeApp(FirebaseOptions.builder().setCredentials(GoogleCredentials.create(new AccessToken("owner",new java.util.Date(Long.MAX_VALUE))))
    .setDatabaseUrl("http://"+host+"?ns=demo-hipatec-sdk-test").setProjectId("demo-hipatec-sdk-test").build(),"sdk-test");
   try {

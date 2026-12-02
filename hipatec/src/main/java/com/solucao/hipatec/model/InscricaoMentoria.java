@@ -14,9 +14,11 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 @Entity
-@Table(name = "inscricao_mentoria", uniqueConstraints = @UniqueConstraint(
+@Table(name = "inscricao_mentoria", uniqueConstraints = {@UniqueConstraint(
         name = "uk_inscricao_mentoria_estudante_mentoria",
-        columnNames = {"estudante_id", "mentoria_id"}))
+        columnNames = {"estudante_id", "mentoria_id"}), @UniqueConstraint(
+        name = "uk_inscricao_mentoria_mentora_mentoria", columnNames = {"mentora_id", "mentoria_id"})})
+@org.hibernate.annotations.Check(constraints = "(estudante_id is null) <> (mentora_id is null)")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -26,8 +28,11 @@ public class InscricaoMentoria {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "estudante_id", nullable = false)
+    @Column(name = "estudante_id")
     private Integer estudanteId;
+
+    @Column(name = "mentora_id")
+    private Integer mentoraId;
 
     @Column(name = "mentoria_id", nullable = false)
     private Integer mentoriaId;

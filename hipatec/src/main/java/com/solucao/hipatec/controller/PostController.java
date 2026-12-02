@@ -27,6 +27,8 @@ import lombok.RequiredArgsConstructor;
 public class PostController {
 
     private final PostService service;
+    private final com.solucao.hipatec.repository.PerfilRepository perfis;
+    private final com.solucao.hipatec.repository.ModeracaoRepository moderacoes;
     private final com.solucao.hipatec.service.CloudinaryService imagens;
     private final com.solucao.hipatec.config.Acesso acesso;
 
@@ -44,11 +46,25 @@ public class PostController {
         return ResponseEntity.ok().build();
     }
 
+    @GetMapping("/intencoes/{uuid}")
+    public PostService.Intencao intencao(@PathVariable String uuid) throws Exception {
+        return service.consultarIntencao(acesso.perfil().getId(), uuid, null);
+    }
+
+    @GetMapping("/{id}/intencoes/{uuid}")
+    public PostService.Intencao intencaoComentario(@PathVariable String id, @PathVariable String uuid) throws Exception {
+        var perfil = acesso.perfil();
+        var estado = service.consultarIntencao(perfil.getId(), uuid, id);
+        if ("AUSENTE".equals(estado.status()) && moderacoes.findByPostIdAndComentarioId(id, perfil.getId() + "-" + uuid).isPresent())
+            return new PostService.Intencao("REMOVIDA");
+        return estado;
+    }
+
     @GetMapping
     public ResponseEntity<List<Post>> listarTodos() throws Exception {
 
         return ResponseEntity.ok(
-                service.listarTodos());
+                identidadesPublicas(service.listarTodos()));
     }
 
     @GetMapping("/autor/{autorId}")
@@ -57,8 +73,7 @@ public class PostController {
             throws Exception {
 
         return ResponseEntity.ok(
-                service.listarPorAutor(
-                        autorId));
+                identidadesPublicas(service.listarPorAutor(autorId)));
     }
 
     @GetMapping("/{id}/interacoes")
@@ -92,19 +107,38 @@ public class PostController {
     @GetMapping("/{id}/comments")
     public ResponseEntity<List<Comentario>> listarComentarios(
             @PathVariable String id) throws Exception {
-        return ResponseEntity.ok(service.listarComentarios(id));
+        var comentarios = service.listarComentarios(id);
+        var autores = perfisPublicos(comentarios.stream().map(Comentario::getAutorId).toList());
+        for (var c : comentarios) {
+            var perfil = autores.get(c.getAutorId());
+            c.setAutorNome(perfil == null ? "conta-excluida-" + c.getAutorId() : perfil.getUsuario());
+            c.setAutorFoto(perfil == null ? null : perfil.getPfp());
+        }
+        return ResponseEntity.ok(comentarios);
     }
 
-    @PostMapping("/{id}/comment")
+    @PostMapping(value="/{id}/comment",consumes="application/json")
     public ResponseEntity<Void> comentar(
             @PathVariable String id,
             @RequestBody ComentarioDTO dto) throws Exception {
 
-        if (dto.getTexto() == null || dto.getTexto().isBlank() || dto.getTexto().length() > 500)
-            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Comentário deve ter entre 1 e 500 caracteres.");
+        if (dto.getTexto() == null || dto.getTexto().isBlank() || dto.getTexto().length() > ComentarioDTO.LIMITE_TEXTO)
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Comentário deve ter entre 1 e " + ComentarioDTO.LIMITE_TEXTO + " caracteres.");
         Comentario comentario = new Comentario();
 
         var perfil = acesso.perfil();
+        if ((dto.getUsuarioId() != null && !dto.getUsuarioId().equals(perfil.getId()))
+                || (dto.getAutorId() != null && !dto.getAutorId().equals(perfil.getId()))
+                || (dto.getAutorNome() != null && !dto.getAutorNome().equals(perfil.getUsuario()))
+                || (dto.getAutorFoto() != null && !java.util.Objects.equals(dto.getAutorFoto(), perfil.getPfp())))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "Autoria deve corresponder à sessão.");
+        if (dto.getPostId() != null && !dto.getPostId().equals(id))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Publicação divergente.");
+        comentario.setPostId(id);
+        comentario.setComentarioPaiId(dto.getComentarioPaiId());
+        // Cobre também intenções antigas, anteriores ao marcador RTDB, e remoções ainda pendentes.
+        if (dto.getRequisicaoId() != null && moderacoes.findByPostIdAndComentarioId(id, perfil.getId() + "-" + dto.getRequisicaoId()).isPresent())
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Comentário removido pela moderação.");
         comentario.setAutorId(perfil.getId());
         comentario.setAutorNome(perfil.getUsuario());
         comentario.setAutorFoto(perfil.getPfp());
@@ -134,7 +168,8 @@ public class PostController {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST);
         var post=new Post(); post.setConteudo(conteudo); post.setRequisicaoId(requisicaoId);
         post.setAutorId(perfil.getId()); post.setAutorFoto(perfil.getPfp());
-        if(imagem.getSize()>5*1024*1024) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST);
+        // Valida os bytes também antes de reconhecer um retry; extensão e MIME declarado não bastam.
+        imagens.validarImagemPost(imagem);
         post.setImagemHash(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(imagem.getBytes())));
         try {
             var anterior=service.recuperar(perfil.getId()+"-"+requisicaoId);
@@ -145,7 +180,7 @@ public class PostController {
         return ResponseEntity.ok().build();
     }
     @GetMapping("/republicados/{perfilId}")
-    public List<Post> republicados(@PathVariable Integer perfilId) throws Exception { return service.republicados(perfilId); }
+    public List<Post> republicados(@PathVariable Integer perfilId) throws Exception { return identidadesPublicas(service.republicados(perfilId)); }
     @org.springframework.web.bind.annotation.PutMapping("/{id}")
     public void editar(@PathVariable String id,@RequestBody Post entrada) throws Exception { service.editar(id,acesso.perfil().getId(),entrada.getConteudo(),entrada.getVersao()); }
     @DeleteMapping("/{id}")
@@ -157,4 +192,27 @@ public class PostController {
         var perfil=acesso.perfil(); entrada.setAutorId(perfil.getId()); entrada.setAutorFoto(perfil.getPfp());
         service.comentarRepost(id,entrada);
     }
+    // RTDB guarda cópias históricas; respostas públicas sempre projetam a identidade SQL atual.
+    // Uma consulta em lote cobre também os originais aninhados de republicações. Falha SQL não usa cópia antiga.
+    private java.util.Map<Integer, com.solucao.hipatec.model.Perfil> perfisPublicos(List<Integer> ids) {
+        var resultado = new java.util.HashMap<Integer, com.solucao.hipatec.model.Perfil>();
+        perfis.findAllById(ids.stream().filter(java.util.Objects::nonNull).distinct().toList())
+                .forEach(p -> resultado.put(p.getId(), p));
+        return resultado;
+    }
+
+    private List<Post> identidadesPublicas(List<Post> posts) {
+        var todos = new java.util.ArrayList<Post>();
+        for (var p : posts) {
+            todos.add(p);
+            if (p.getRepostOriginal() != null) todos.add(p.getRepostOriginal());
+        }
+        var autores = perfisPublicos(todos.stream().map(Post::getAutorId).toList());
+        for (var p : todos) {
+            var perfil = autores.get(p.getAutorId());
+            p.setAutorFoto(perfil == null ? null : perfil.getPfp());
+        }
+        return posts;
+    }
+
 }

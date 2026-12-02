@@ -63,12 +63,35 @@ class RecuperacaoSenhaTests {
     @EntityScan("com.solucao.hipatec.model")
     // @EnableJpaRepositories("com.solucao.hipatec.repository")
     @Import({ RecuperacaoSenhaConfig.class, RecuperacaoSenhaService.class, EmailService.class,
-            EstudanteService.class, MentoraService.class })
+            EstudanteService.class, MentoraService.class, PerfilService.class })
     static class Config {
+        // Contabiliza na submissão, inclusive antes de a thread aparecer como ativa.
+        static final java.util.concurrent.atomic.AtomicInteger tarefasPendentes = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Bean
+        static org.springframework.beans.factory.config.BeanPostProcessor acompanharTarefas() {
+            return new org.springframework.beans.factory.config.BeanPostProcessor() {
+                @Override
+                public Object postProcessBeforeInitialization(Object bean, String name) {
+                    if (name.equals("recuperacaoSenhaExecutor") && bean instanceof ThreadPoolTaskExecutor executor) {
+                        executor.setTaskDecorator(task -> {
+                            tarefasPendentes.incrementAndGet();
+                            return () -> {
+                                try { task.run(); }
+                                finally { tarefasPendentes.decrementAndGet(); }
+                            };
+                        });
+                    }
+                    return bean;
+                }
+            };
+        }
+
         @Bean
         JavaMailSender mail() {
             return mock(JavaMailSender.class);
         }
+
 
         @Bean
         PostService posts() {
@@ -96,12 +119,17 @@ class RecuperacaoSenhaTests {
     PlatformTransactionManager transactionManager;
     @Autowired
     ThreadPoolTaskExecutor recuperacaoSenhaExecutor;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.solucao.hipatec.config.Acesso acesso;
+    @Autowired PerfilService perfilService;
+    @Autowired PerfilRepository perfis;
     private MockMvc mvc;
 
     @BeforeEach
     void preparar() throws Exception {
         aguardarProcessamento();
         tokens.deleteAll();
+        perfis.deleteAll();
         estudantes.deleteAll();
         mentoras.deleteAll();
         reset(mail);
@@ -123,7 +151,7 @@ class RecuperacaoSenhaTests {
 
     private void aguardarProcessamento() throws Exception {
         long prazo = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (recuperacaoSenhaExecutor.getActiveCount() != 0 || recuperacaoSenhaExecutor.getQueueSize() != 0) {
+        while (Config.tarefasPendentes.get() != 0) {
             if (System.nanoTime() > prazo) {
                 fail("Processamento assíncrono não terminou.");
             }
@@ -141,6 +169,294 @@ class RecuperacaoSenhaTests {
         verify(mail, atLeastOnce()).send(mensagem.capture());
 
         return mensagem.getValue().getText().split("#token=")[1].split("\\s")[0];
+    }
+
+    private Estudante cadastroEstudante(String email, String usuario) {
+        var conta = new Estudante();
+        conta.setNome("Pessoa"); conta.setEmail(email); conta.setUsuario(usuario);
+        conta.setSenha("TesteLocal123!"); conta.setDataNascimento(java.time.LocalDate.of(2000, 1, 1));
+        return conta;
+    }
+
+    private Mentora cadastroMentora(String email, String usuario) {
+        var conta = new Mentora();
+        conta.setNome("Pessoa"); conta.setEmail(email); conta.setUsuario(usuario);
+        conta.setSenha("TesteLocal123!"); conta.setDataNascimento(java.time.LocalDate.of(2000, 1, 1));
+        return conta;
+    }
+
+    private void editarCredenciais(String email, String senha) {
+        var conta = estudantes.findAll().get(0);
+        if (perfis.buscarPorEstudante(conta.getId()) == null) {
+            var perfil = new com.solucao.hipatec.model.Perfil();
+            perfil.setId_estudante(conta.getId()); perfil.setUsuario("original"); perfis.save(perfil);
+        }
+        if (senha != null) {
+            when(acesso.proprio("estudantes", conta.getId())).thenReturn(true);
+            perfilService.alterarSenha("estudantes", conta.getId(), "TesteLocal123!", senha, senha);
+        } else {
+            perfilService.atualizarPerfil("estudantes", conta.getId(), "Pessoa", "titular", "", email, null, null, null, null);
+        }
+    }
+
+    @Autowired AdministradorRepository administradores;
+
+    @Test
+    void caracterizaAdministradorForaDoNamespacePublico() {
+        var admin = new com.solucao.hipatec.model.Administrador();
+        admin.setEmail("admin-namespace@example.test"); admin.setSenha("synthetic-hash");
+        admin = administradores.saveAndFlush(admin);
+        try {
+            var estudante = estudanteService.salvar(cadastroEstudante(admin.getEmail(), "admin-namespace"));
+            assertEquals(admin.getEmail(), estudante.getEmail());
+            assertEquals(1, administradores.findAll().stream().filter(a -> a.getEmail().equals("admin-namespace@example.test")).count());
+        } finally { administradores.deleteById(admin.getId()); }
+    }
+
+    @Test
+    void caracterizaNomeSemTrocaDeCredenciaisInvalidandoLink() throws Exception {
+        String token = solicitar("estudante@example.test");
+        var conta = estudantes.findAll().get(0);
+        var versao = conta.getVersaoCredenciais(); var email = conta.getEmail(); var senha = conta.getSenha();
+        conta.setNome("Apenas nome alterado"); conta = estudantes.saveAndFlush(conta);
+        assertTrue(conta.getVersaoCredenciais() > versao);
+        assertEquals(email,conta.getEmail()); assertEquals(senha,conta.getSenha());
+        assertThrows(ResponseStatusException.class, () -> service.validarToken(token));
+    }
+
+    @Test
+    void caracterizaLinkJaMortoQuandoCredencialMudaDuranteEnvio() throws Exception {
+        var chegou = new CountDownLatch(1); var continuar = new CountDownLatch(1);
+        doAnswer(invocation -> { chegou.countDown(); assertTrue(continuar.await(10,TimeUnit.SECONDS)); return null; })
+                .when(mail).send(any(SimpleMailMessage.class));
+        service.solicitar("estudante@example.test");
+        try {
+            assertTrue(chegou.await(10,TimeUnit.SECONDS));
+            var conta=estudantes.findAll().get(0); conta.setSenha("alterada-durante-envio"); estudantes.saveAndFlush(conta);
+        } finally { continuar.countDown(); }
+        aguardarProcessamento();
+        var mensagem=ArgumentCaptor.forClass(SimpleMailMessage.class); verify(mail).send(mensagem.capture());
+        String token=mensagem.getValue().getText().split("#token=")[1].split("\\s")[0];
+        assertEquals(1,tokens.count());
+        assertThrows(ResponseStatusException.class, () -> service.validarToken(token));
+        assertEquals("alterada-durante-envio",estudantes.findAll().get(0).getSenha());
+    }
+
+    @Test
+    void bh003TrocaEmailRevogaValidacaoEResgate() throws Exception {
+        String token = solicitar("estudante@example.test");
+        editarCredenciais("novo@example.test", null);
+        assertThrows(ResponseStatusException.class, () -> service.validarToken(token));
+        assertThrows(ResponseStatusException.class, () -> service.redefinir(token, "Intrusa123!"));
+        assertEquals("senha-legada", estudantes.findAll().get(0).getSenha());
+    }
+
+    @Test
+    void bh003TrocaSenhaRevogaValidacaoEResgate() throws Exception {
+        var titular = estudantes.findAll().get(0);
+        titular.setSenha("{bcrypt}" + encoder.encode("TesteLocal123!")); estudantes.saveAndFlush(titular);
+        String token = solicitar("estudante@example.test");
+        editarCredenciais(null, "Escolhida123!");
+        assertThrows(ResponseStatusException.class, () -> service.validarToken(token));
+        assertThrows(ResponseStatusException.class, () -> service.redefinir(token, "Intrusa123!"));
+        assertTrue(encoder.matches("Escolhida123!", estudantes.findAll().get(0).getSenha().substring(8)));
+    }
+
+    @Test
+    void bh004CadastroCruzadoBloqueadoNosDoisSentidos() {
+        assertThrows(ResponseStatusException.class, () -> mentoraService.salvar(cadastroMentora("ESTUDANTE@example.test", "outra")));
+        assertThrows(ResponseStatusException.class, () -> estudanteService.salvar(cadastroEstudante("MENTORA@example.test", "outro")));
+    }
+
+    @Test
+    void bh005UsuarioGlobalSemDiferencaDeCaixa() {
+        estudanteService.salvar(cadastroEstudante("nova@example.test", "Pessoa"));
+        assertThrows(ResponseStatusException.class, () -> mentoraService.salvar(cadastroMentora("outra@example.test", "pEsSoA")));
+    }
+
+    @Test
+    void bh005EdicaoNaoPodeColidir() {
+        estudanteService.salvar(cadastroEstudante("nova@example.test", "TITULAR"));
+        assertThrows(ResponseStatusException.class, () -> editarCredenciais(null, null));
+    }
+
+    @Test
+    void bh006AceiteSeguidoDeTimeoutMantemLinkSemReenvio() throws Exception {
+        doThrow(new MailSendException("Resposta perdida", new java.net.SocketTimeoutException()))
+            .when(mail).send(any(SimpleMailMessage.class));
+        String token = solicitar("estudante@example.test");
+        service.validarToken(token);
+        service.solicitar("estudante@example.test");
+        aguardarProcessamento();
+        verify(mail, times(1)).send(any(SimpleMailMessage.class));
+        service.redefinir(token, "NovaSenha123!");
+        assertEquals(0, tokens.count());
+    }
+
+    @Test
+    void bh004LoginBloqueiaEmailLegadoCruzado() {
+        var conta = estudantes.findAll().get(0);
+        conta.setSenha("{bcrypt}" + encoder.encode("TesteLocal123!")); estudantes.save(conta);
+        var mentora = mentoras.findAll().get(0);
+        mentora.setEmail("ESTUDANTE@example.test"); mentoras.save(mentora);
+        assertThrows(ResponseStatusException.class, () -> estudanteService.login("estudante@example.test", "TesteLocal123!"));
+    }
+
+    @Test
+    void bh005LoginBloqueiaUsuarioLegadoAmbiguoSemEscolha() {
+        var a = new com.solucao.hipatec.model.Perfil();
+        a.setUsuario("duplicada-a"); a.setId_estudante(estudantes.findAll().get(0).getId()); perfis.save(a);
+        var b = new com.solucao.hipatec.model.Perfil();
+        b.setUsuario("duplicada-b"); b.setId_mentora(mentoras.findAll().get(0).getId()); perfis.save(b);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            em.createNativeQuery("update perfil set usuario = 'Duplicada', usuario_identidade = null").executeUpdate();
+        });
+        var error = assertThrows(ResponseStatusException.class, () -> estudanteService.login("duplicada", "TesteLocal123!"));
+        assertEquals(401, error.getStatusCode().value());
+        assertEquals(2, perfis.count());
+    }
+
+    @jakarta.persistence.PersistenceContext EntityManager em;
+
+    @Test
+    void bh004CadastrosConcorrentesMesmoEmailSoUmCommit() throws Exception {
+        concorrentes(() -> estudanteService.salvar(cadastroEstudante("concorrente@example.test", "a")),
+                     () -> mentoraService.salvar(cadastroMentora("CONCORRENTE@example.test", "b")));
+        assertEquals(1, estudantes.findByEmailIgnoreCase("concorrente@example.test").size()
+                + mentoras.findByEmailIgnoreCase("concorrente@example.test").size());
+    }
+
+    @Test
+    void bh005CadastrosConcorrentesMesmoUsuarioSoUmCommit() throws Exception {
+        concorrentes(() -> estudanteService.salvar(cadastroEstudante("a@example.test", "Mesma")),
+                     () -> mentoraService.salvar(cadastroMentora("b@example.test", "mESMA")));
+        assertEquals(1, perfis.buscarUsuarios("mesma").size());
+    }
+
+    private void concorrentes(Runnable primeira, Runnable segunda) throws Exception {
+        var inicio = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            java.util.function.Function<Runnable, java.util.concurrent.Callable<Boolean>> executar = acao -> () -> {
+                assertTrue(inicio.await(10, TimeUnit.SECONDS));
+                try { acao.run(); return true; }
+                catch (ResponseStatusException | org.springframework.dao.DataIntegrityViolationException esperado) { return false; }
+            };
+            var a = pool.submit(executar.apply(primeira)); var b = pool.submit(executar.apply(segunda));
+            inicio.countDown();
+            assertNotEquals(a.get(15, TimeUnit.SECONDS), b.get(15, TimeUnit.SECONDS));
+        } finally { pool.shutdownNow(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void indiceUnicoRejeitaPerfilDiretoSemPreChecagem(boolean email) {
+        var a = new com.solucao.hipatec.model.Perfil();
+        a.setUsuario("Direta"); a.setId_estudante(estudantes.findAll().get(0).getId());
+        a.setEmailIdentidade("direta@example.test");
+        perfis.saveAndFlush(a);
+        var b = new com.solucao.hipatec.model.Perfil();
+        b.setUsuario(email ? "outra" : "  dIRETA  ");
+        b.setId_mentora(mentoras.findAll().get(0).getId());
+        b.setEmailIdentidade(email ? "direta@example.test" : "outra@example.test");
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> perfis.saveAndFlush(b));
+        assertEquals(1, perfis.buscarUsuarios("direta").size());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void edicoesConcorrentesPassamPreChecagemEDisputamIndice(boolean email) throws Exception {
+        var a = estudanteService.salvar(cadastroEstudante("edit-a@example.test", "edit-a"));
+        var b = mentoraService.salvar(cadastroMentora("edit-b@example.test", "edit-b"));
+        var barreira = new java.util.concurrent.CyclicBarrier(2);
+        var preChecagens = new java.util.concurrent.atomic.AtomicInteger();
+        // A consulta de mentora é a última das duas consultas reais de e-mail.
+        var proxy = (org.springframework.aop.framework.Advised) (email ? mentoras : perfis);
+        org.aopalliance.intercept.MethodInterceptor sincronizar = invocation -> {
+            var resultado = invocation.proceed();
+            if (!invocation.getMethod().getName().equals(email ? "findByEmailIgnoreCase" : "buscarUsuarios")
+                    || !(email ? "disputa@example.test" : "disputa").equals(invocation.getArguments()[0])) return resultado;
+            assertTrue(((java.util.List<?>) resultado).isEmpty());
+            preChecagens.incrementAndGet();
+            barreira.await(10, TimeUnit.SECONDS);
+            return resultado;
+        };
+        proxy.addAdvice(0, sincronizar);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Throwable> primeira = () -> editarDisputa("estudantes", a.getId(), email, "edit-a");
+            java.util.concurrent.Callable<Throwable> segunda = () -> editarDisputa("mentoras", b.getId(), email, "edit-b");
+            var f1 = pool.submit(primeira); var f2 = pool.submit(segunda);
+            var r1 = f1.get(20, TimeUnit.SECONDS); var r2 = f2.get(20, TimeUnit.SECONDS);
+            assertEquals(2, preChecagens.get(), "As duas leituras ocorreram antes de qualquer escrita");
+            assertTrue((r1 == null) != (r2 == null), "Exatamente um commit");
+            assertInstanceOf(org.springframework.dao.DataIntegrityViolationException.class, r1 == null ? r2 : r1);
+        } finally {
+            pool.shutdownNow();
+            proxy.removeAdvice(sincronizar);
+        }
+        if (email) {
+            assertEquals(1, perfis.findAll().stream().filter(p -> "disputa@example.test".equals(p.getEmailIdentidade())).count());
+            var estudante = estudantes.findById(a.getId()).orElseThrow();
+            var mentora = mentoras.findById(b.getId()).orElseThrow();
+            assertEquals(1, java.util.stream.Stream.of(estudante.getEmail(), mentora.getEmail())
+                    .filter("disputa@example.test"::equals).count());
+            assertEquals(estudante.getEmail(), perfis.buscarPorEstudante(a.getId()).getEmailIdentidade());
+            assertEquals(mentora.getEmail(), perfis.buscarPorMentora(b.getId()).getEmailIdentidade());
+            assertEquals(1, java.util.stream.Stream.of(estudante.getEmail(), mentora.getEmail())
+                    .filter(v -> "edit-a@example.test".equals(v) || "edit-b@example.test".equals(v)).count());
+            assertEquals("edit-a", perfis.buscarPorEstudante(a.getId()).getUsuario());
+            assertEquals("edit-b", perfis.buscarPorMentora(b.getId()).getUsuario());
+        } else {
+            assertEquals(1, perfis.buscarUsuarios("disputa").size());
+            assertEquals(1, perfis.findAll().stream().filter(p -> "edit-a".equals(p.getUsuario()) || "edit-b".equals(p.getUsuario())).count());
+        }
+    }
+
+    private Throwable editarDisputa(String role, Integer id, boolean email, String usuario) {
+        try {
+            perfilService.atualizarPerfil(role, id, "Pessoa", email ? usuario : "disputa", "", email ? "disputa@example.test" : null, null, null, null, null);
+            return null;
+        } catch (RuntimeException error) { return error; }
+    }
+
+    @Test
+    void bh003ResgateNaoSobrescreveCredencialAlteradaDuranteTransacao() throws Exception {
+        var titular = estudantes.findAll().get(0);
+        titular.setSenha("{bcrypt}" + encoder.encode("TesteLocal123!")); estudantes.saveAndFlush(titular);
+        String token = solicitar("estudante@example.test");
+        var lida = new CountDownLatch(1); var continuar = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var resgate = pool.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+                // Simula a credencial já carregada pela transação do resgate antes do commit concorrente.
+                estudantes.findAll(); lida.countDown();
+                try { assertTrue(continuar.await(15, TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new RuntimeException(e); }
+                service.redefinir(token, "Intrusa123!"); return true;
+            }));
+            assertTrue(lida.await(10, TimeUnit.SECONDS));
+            editarCredenciais(null, "Escolhida123!"); continuar.countDown();
+            var erro = assertThrows(java.util.concurrent.ExecutionException.class, () -> resgate.get(15, TimeUnit.SECONDS));
+            assertTrue(erro.getCause() instanceof org.springframework.dao.OptimisticLockingFailureException
+                    || erro.getCause() instanceof ResponseStatusException, erro.toString());
+        } finally { continuar.countDown(); pool.shutdownNow(); }
+        assertTrue(encoder.matches("Escolhida123!", estudantes.findAll().get(0).getSenha().substring(8)));
+        assertThrows(ResponseStatusException.class, () -> service.redefinir(token, "Intrusa123!"));
+    }
+
+    @Test
+    void bh009ValidacaoNaoConsomeTokenEResgateConsome() throws Exception {
+        String token = solicitar("estudante@example.test");
+        service.validarToken(token); service.validarToken(token);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/auth/validar-redefinicao")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"token\":\"" + token + "\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNoContent());
+        assertEquals(1, tokens.count());
+        service.redefinir(token, "NovaSenha123!");
+        assertThrows(ResponseStatusException.class, () -> service.validarToken(token));
     }
 
     @Test
@@ -217,7 +533,7 @@ class RecuperacaoSenhaTests {
         recuperacao.setCriadoEm(Instant.now().minusSeconds(61));
         tokens.save(recuperacao);
 
-        doThrow(new MailSendException("SMTP local indisponível")).when(mail).send(any(SimpleMailMessage.class));
+        doThrow(new org.springframework.mail.MailAuthenticationException("SMTP local recusou autenticação")).when(mail).send(any(SimpleMailMessage.class));
 
         service.solicitar("estudante@example.test");
 
@@ -351,6 +667,8 @@ class RecuperacaoSenhaTests {
         var estudante = new EstudanteService(estudantes, encoder);
         var mentora = new MentoraService(mentoras, encoder);
 
+        ReflectionTestUtils.setField(estudante, "outrasContas", mentoras);
+        ReflectionTestUtils.setField(mentora, "outrasContas", estudantes);
         ReflectionTestUtils.setField(estudante, "entityManager", em);
         ReflectionTestUtils.setField(mentora, "entityManager", em);
 

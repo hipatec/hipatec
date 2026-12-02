@@ -4,6 +4,11 @@ package com.solucao.hipatec.config;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
@@ -27,6 +32,9 @@ import org.springframework.security.web.csrf.CsrfTokenRepository;
 @EnableMethodSecurity
 @Import(Acesso.class)
 public class SecurityConfig {
+
+        @Bean("sessaoClock")
+        java.time.Clock sessaoClock() { return java.time.Clock.systemUTC(); }
 
         @Bean
         SecurityContextRepository securityContextRepository() {
@@ -62,15 +70,35 @@ public class SecurityConfig {
                         .filter(value -> !value.isBlank())
                         .toList());
                 cors.setAllowedMethods(List.of(
-                                "GET", "POST", "PUT", "DELETE", "OPTIONS"));
+                                "GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"));
                 cors.setAllowedHeaders(List.of(
-                                "Content-Type",
+                                "Content-Type", "Range",
                                 "X-CSRF-TOKEN",
                                 "X-XSRF-TOKEN"));
                 cors.setAllowCredentials(true);
 
                 var source = new UrlBasedCorsConfigurationSource();
                 source.registerCorsConfiguration("/**", cors);
+
+                // A mesma allowlist orienta autorização e precedência 401 antes de CSRF.
+                var paths = PathPatternRequestMatcher.withDefaults();
+                RequestMatcher publicos = new OrRequestMatcher(
+                        paths.matcher(HttpMethod.GET, "/"),
+                        paths.matcher(HttpMethod.GET, "/auth/csrf"),
+                        paths.matcher(HttpMethod.POST, "/auth/login"),
+                        // Término idempotente, inclusive após revogação; CsrfFilter permanece obrigatório.
+                        paths.matcher(HttpMethod.POST, "/auth/logout"),
+                        paths.matcher(HttpMethod.POST, "/auth/recuperacao-senha"),
+                        paths.matcher(HttpMethod.POST, "/auth/validar-redefinicao"),
+                        paths.matcher(HttpMethod.POST, "/auth/redefinir-senha"),
+                        paths.matcher(HttpMethod.POST, "/estudantes"),
+                        paths.matcher(HttpMethod.POST, "/mentoras"));
+
+                RequestMatcher permitidasRestrita = new OrRequestMatcher(
+                        paths.matcher(HttpMethod.GET, "/auth/restrita"),
+                        paths.matcher(HttpMethod.GET, "/auth/csrf"),
+                        paths.matcher(HttpMethod.POST, "/auth/restrita/excluir"),
+                        paths.matcher(HttpMethod.POST, "/auth/logout"));
 
                 http
                                 .cors(c -> c.configurationSource(source))
@@ -88,38 +116,30 @@ public class SecurityConfig {
                                                                 jakarta.servlet.DispatcherType.ERROR)
                                                 .permitAll()
 
-                                                // Página inicial da API
-                                                .requestMatchers(HttpMethod.GET, "/").permitAll()
+                                                .requestMatchers(request -> {
+                                                        var a = SecurityContextHolder.getContext().getAuthentication();
+                                                        return a != null && a.getPrincipal() instanceof UsuarioSessao u && u.restrita();
+                                                }).access((authentication, context) -> new AuthorizationDecision(permitidasRestrita.matches(context.getRequest())))
 
-                                                // Rotas públicas GET
-                                                .requestMatchers(
-                                                                HttpMethod.GET,
-                                                                "/auth/csrf",
-                                                                "/posts",
-                                                                "/posts/autor/*",
-                                                                "/posts/*/interacoes",
-                                                                "/perfil")
-                                                .permitAll()
-
-                                                // Rotas públicas POST
-                                                .requestMatchers(
-                                                                HttpMethod.POST,
-                                                                "/auth/login",
-                                                                "/auth/recuperacao-senha",
-                                                                "/auth/validar-redefinicao",
-                                                                "/auth/redefinir-senha",
-                                                                "/estudantes",
-                                                                "/mentoras")
-                                                .permitAll()
+                                                .requestMatchers(publicos).permitAll()
+                                                .requestMatchers("/auth/restrita", "/auth/restrita/excluir").hasAuthority(UsuarioSessao.RESTRITA)
 
                                                 // Rotas que exigem autenticação
+                                                .requestMatchers(HttpMethod.GET, "/perfil").authenticated()
                                                 .requestMatchers(
                                                                 "/auth/session",
                                                                 "/perfil/estudantes/*",
                                                                 "/perfil/mentoras/*",
+                                                                "/perfil/sugestoes",
                                                                 "/perfil/*/seguindo",
                                                                 "/perfil/*/seguir")
                                                 .authenticated()
+
+                                                .requestMatchers(HttpMethod.POST, "/auth/conta/excluir")
+                                                .authenticated()
+
+                                                // Administração: conta própria (ROLE_ADMIN), nunca mentora/estudante.
+                                                .requestMatchers("/admin/**").hasRole("ADMIN")
 
                                                 .requestMatchers(
                                                                 HttpMethod.GET,
@@ -132,6 +152,15 @@ public class SecurityConfig {
                                                                 "/mentorias", "/cursos")
                                                 .hasRole("MENTORA")
 
+                                                .requestMatchers("/material-upload", "/mentorias/**", "/cursos/**").authenticated()
+
+                                                .requestMatchers(HttpMethod.GET, "/api/onboarding/status", "/api/onboarding/respostas").hasRole("ESTUDANTE")
+                                                .requestMatchers(HttpMethod.POST, "/api/onboarding/respostas").hasRole("ESTUDANTE")
+
+                                                .requestMatchers(HttpMethod.GET, "/vagas", "/vagas/*").authenticated()
+                                                .requestMatchers(HttpMethod.POST, "/vagas").hasAnyRole("MENTORA", "ADMIN")
+                                                .requestMatchers(HttpMethod.PUT, "/vagas/*").hasAnyRole("MENTORA", "ADMIN")
+
                                                 // Eventos são restritos a sessões válidas, inclusive os públicos.
                                                 .requestMatchers("/eventos", "/eventos/**").authenticated()
 
@@ -139,13 +168,19 @@ public class SecurityConfig {
                                                 .requestMatchers("/posts/**").authenticated()
 
                                                 // Bloqueia qualquer rota não declarada
-                                                .anyRequest().denyAll())
+                                                .anyRequest().access((authentication, context) -> {
+                                                        // Continua negado, inclusive para novas rotas não declaradas.
+                                                        context.getRequest().setAttribute("hipatec.rotaNaoDeclarada", true);
+                                                        return new AuthorizationDecision(false);
+                                                }))
 
                                 .exceptionHandling(e -> e
                                                 .authenticationEntryPoint((req, res, ex) -> res
                                                                 .setStatus(HttpServletResponse.SC_UNAUTHORIZED))
                                                 .accessDeniedHandler((req, res, ex) -> res
-                                                                .setStatus(HttpServletResponse.SC_FORBIDDEN)))
+                                                                .setStatus(Boolean.TRUE.equals(req.getAttribute("hipatec.rotaNaoDeclarada"))
+                                                                        ? HttpServletResponse.SC_NOT_FOUND
+                                                                        : HttpServletResponse.SC_FORBIDDEN)))
 
                                 .logout(l -> l
                                                 .logoutUrl("/auth/logout")
@@ -178,10 +213,23 @@ public class SecurityConfig {
 
                                                 }
 
+                                                // Sessão inexistente/revogada em recurso privado é 401 mesmo sem CSRF.
+                                                // Em fluxos públicos e sessões válidas o filtro CSRF continua intacto.
+                                                var atual = SecurityContextHolder.getContext().getAuthentication();
+                                                if (!new AuthenticationTrustResolverImpl().isAuthenticated(atual)
+                                                                && !publicos.matches(request)) {
+                                                        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                                                        return;
+                                                }
+                                                // Dedicated upload accepts CSRF only in headers: never parse multipart in CsrfFilter.
+                                                if(request.getRequestURI().equals(request.getContextPath()+"/material-upload") && request.getMethod().equals("POST")
+                                                    && request.getHeader("X-XSRF-TOKEN")==null && request.getHeader("X-CSRF-TOKEN")==null) {
+                                                    response.setStatus(403);return;
+                                                }
                                                 chain.doFilter(request, response);
                                         }
 
-                                }, SecurityContextHolderFilter.class);
+                                }, org.springframework.web.filter.CorsFilter.class);
 
                 return http.build();
         }

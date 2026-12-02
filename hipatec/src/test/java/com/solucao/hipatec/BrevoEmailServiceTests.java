@@ -161,7 +161,7 @@ class BrevoEmailServiceTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"400", "401", "403", "429", "500", "302", "200", "202"})
+    @CsvSource({"400", "401", "403", "429", "408", "500", "503", "302", "200", "202"})
     void rejectsNon201WithoutLeakingOrRetrying(int code, CapturedOutput output) {
         status = code;
         response = "{\"messageId\":\"synthetic-accepted\",\"error\":\"" + KEY + " private-recipient@hipatec.invalid synthetic-private-token\"}";
@@ -182,7 +182,9 @@ class BrevoEmailServiceTests {
     }
 
     private void assertSafeFailure(CapturedOutput output) {
-        var error = assertThrows(MailSendException.class, () -> brevo(KEY).send(message(), LINK));
+        Class<? extends MailSendException> expected = status >= 400 && status < 500 && status != 408
+                ? MailSendException.class : EmailService.EntregaIncerta.class;
+        var error = assertThrowsExactly(expected, () -> brevo(KEY).send(message(), LINK));
         assertNull(error.getCause());
         assertTrue(error.getFailedMessages().isEmpty());
         var trace = new java.io.StringWriter();
@@ -231,7 +233,7 @@ class BrevoEmailServiceTests {
     void rejectsInvalidSenderWithoutNetworkOrLeaking(CapturedOutput output) {
         var message = message();
         message.setFrom("invalid <" + KEY);
-        var error = assertThrows(MailSendException.class, () -> brevo(KEY).send(message));
+        var error = assertThrowsExactly(MailSendException.class, () -> brevo(KEY).send(message));
         assertPrivate(error.toString());
         assertNull(error.getCause());
         assertPrivate(output.getAll());

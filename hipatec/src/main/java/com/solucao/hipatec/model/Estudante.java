@@ -26,6 +26,10 @@ public class Estudante {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Integer id;
 
+    @jakarta.persistence.Version
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Long versaoCredenciais;
+
     private String nome;
 
     @jakarta.persistence.Column(unique = true)
@@ -34,6 +38,8 @@ public class Estudante {
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String senha;
 
+    @jakarta.persistence.Column(updatable = false)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private LocalDate dataNascimento;
 
     @Transient

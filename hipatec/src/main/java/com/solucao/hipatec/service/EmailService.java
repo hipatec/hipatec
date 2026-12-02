@@ -24,6 +24,18 @@ import org.springframework.web.util.HtmlUtils;
 
 @Service
 public class EmailService {
+    /** O envio pode ter sido aceito; nunca usar esta classificação para retry automático. */
+    public static class EntregaIncerta extends MailSendException {
+        public EntregaIncerta() { super("Resultado do envio de e-mail incerto."); }
+    }
+
+    private static org.springframework.mail.MailException classificar(RestClientException error) {
+        if (error instanceof org.springframework.web.client.HttpClientErrorException rejeicao
+                && rejeicao.getStatusCode().value() != 408)
+            return new MailSendException("Provedor rejeitou o envio de e-mail.");
+        return new EntregaIncerta();
+    }
+
     private final JavaMailSender smtp;
     private final String provider;
     private final String appId;
@@ -107,7 +119,13 @@ public class EmailService {
 
     public void send(SimpleMailMessage message, String link) {
         if ("smtp".equals(provider)) {
-            smtp.send(message);
+            try {
+                smtp.send(message);
+            } catch (org.springframework.mail.MailAuthenticationException | org.springframework.mail.MailParseException rejeicao) {
+                throw new MailSendException("Envio de e-mail rejeitado antes do aceite.");
+            } catch (org.springframework.mail.MailException error) {
+                throw new EntregaIncerta();
+            }
             return;
         }
         if ("brevo".equals(provider)) {
@@ -135,13 +153,13 @@ public class EmailService {
             var response = client.post().uri("/notifications?c=email")
                     .contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(Map.class);
-            // HTTP 200 sem id também significa que o OneSignal não aceitou o envio.
+            // HTTP 200 sem id não comprova aceite nem rejeição: resultado incerto.
             if (response == null || !(response.get("id") instanceof String id) || id.isBlank()) {
-                throw new MailSendException("OneSignal não aceitou o envio.");
+                throw new EntregaIncerta();
             }
         } catch (RestClientException error) {
             // A resposta remota pode conter endereço, token ou chave: não propagar seu corpo.
-            throw new MailSendException("Falha ao enviar e-mail pelo OneSignal.");
+            throw classificar(error);
         }
     }
 
@@ -165,11 +183,12 @@ public class EmailService {
             // Aceite para processamento, não confirmação de entrega. Não repetir envio incerto.
             if (response.getStatusCode().value() != 201 || result == null
                     || !(result.get("messageId") instanceof String id) || id.isBlank()) {
-                throw new MailSendException("Brevo não aceitou o envio.");
+                throw new EntregaIncerta();
             }
-        } catch (RestClientException | AddressException error) {
-            // Não incluir causa/corpo remoto: podem conter chave, destinatário e link privado.
-            throw new MailSendException("Falha ao enviar e-mail pelo Brevo.");
+        } catch (RestClientException error) {
+            throw classificar(error);
+        } catch (AddressException error) {
+            throw new MailSendException("Endereço de envio inválido.");
         }
     }
 
@@ -187,10 +206,10 @@ public class EmailService {
                     .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                     .body(form).retrieve().body(Map.class);
             if (response == null || !(response.get("id") instanceof String id) || id.isBlank()) {
-                throw new MailSendException("Mailgun não aceitou o envio.");
+                throw new EntregaIncerta();
             }
         } catch (RestClientException error) {
-            throw new MailSendException("Falha ao enviar e-mail pelo Mailgun.");
+            throw classificar(error);
         }
     }
 
@@ -198,6 +217,7 @@ public class EmailService {
         return renderHtml(message, link);
     }
 
+    // Cores inline e bgcolor são sugestões aos clientes; inversão forçada de dark mode pode prevalecer.
     private String renderHtml(SimpleMailMessage message, String link) {
         boolean recovery = link != null && !link.isBlank();
         String title = recovery ? "Recupere o acesso à sua conta" : "Sua senha foi alterada";
@@ -214,7 +234,7 @@ public class EmailService {
             }
         }
         String action = recovery
-                ? "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:24px auto 18px\"><tr><td bgcolor=\"#472b7a\" style=\"border-radius:8px\"><a href=\""
+                ? "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:24px auto 18px\"><tr><td bgcolor=\"#472b7a\" style=\"background-color:#472b7a;color:#ffffff;border-radius:8px\"><a href=\""
                         + escapedLink
                         + "\" style=\"display:inline-block;padding:14px 24px;color:#ffffff;text-decoration:none;font-weight:bold;font-size:16px\">Redefinir minha senha</a></td></tr></table>"
                 + "<p style=\"margin:0 0 16px;font-size:13px;line-height:20px;color:#6e6878;word-break:break-word\">Se o botão não abrir, copie e cole este endereço no navegador:<br><a href=\""
@@ -223,7 +243,7 @@ public class EmailService {
         return "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{margin:0}a{overflow-wrap:anywhere}@media(max-width:600px){.pad{padding:24px 20px!important}.logo{width:150px!important}h1{font-size:26px!important;line-height:34px!important}}</style></head>"
                 + "<body style=\"margin:0;background:#f7f5fb;color:#3f3b46;font-family:Arial,Helvetica,sans-serif\"><div style=\"display:none;max-height:0;overflow:hidden;mso-hide:all\">"
                 + HtmlUtils.htmlEscape(intro, "UTF-8")
-                + "</div><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td align=\"center\" style=\"padding:24px 12px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:600px;background:#ffffff;border:1px solid #e8e2ef;border-radius:14px\"><tr><td class=\"pad\" style=\"padding:30px 32px 26px\"><p style=\"margin:0 0 28px;text-align:center\"><img class=\"logo\" src=\"https://hipatec.app/assets/logo_hipatec_roxo.png\" width=\"170\" alt=\"Hipatec\" style=\"display:inline-block;width:170px;height:auto\"></p><h1 style=\"margin:0 0 18px;color:#472b7a;font-size:30px;line-height:38px;text-align:center\">"
+                + "</div><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td align=\"center\" style=\"padding:24px 12px\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" bgcolor=\"#ffffff\" style=\"max-width:600px;background-color:#ffffff;color:#3f3b46;border:1px solid #e8e2ef;border-radius:14px\"><tr><td class=\"pad\" bgcolor=\"#ffffff\" style=\"background-color:#ffffff;color:#3f3b46;padding:30px 32px 26px\"><p style=\"background-color:#ffffff;color:#3f3b46;margin:0 0 28px;text-align:center\"><img class=\"logo\" src=\"https://hipatec.app/assets/logo_hipatec_roxo.png\" width=\"170\" alt=\"Hipatec\" style=\"background-color:#ffffff;color:#472b7a;display:inline-block;width:170px;height:auto\"></p><h1 style=\"margin:0 0 18px;color:#472b7a;font-size:30px;line-height:38px;text-align:center\">"
                 + title + "</h1><p style=\"margin:0 0 20px;font-size:16px;line-height:26px;color:#3f3b46\">"
                 + HtmlUtils.htmlEscape(intro, "UTF-8") + "</p>"
                 + paragraphs + action

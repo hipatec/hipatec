@@ -11,6 +11,8 @@ public interface RecuperacaoSenhaRepository extends JpaRepository<RecuperacaoSen
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<RecuperacaoSenha> findById(String id);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<RecuperacaoSenha> findByTokenHash(String tokenHash);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select r from RecuperacaoSenha r where r.tokenHash = :hash")
+    Optional<RecuperacaoSenha> buscarParaResgate(@org.springframework.data.repository.query.Param("hash") String hash);
 }

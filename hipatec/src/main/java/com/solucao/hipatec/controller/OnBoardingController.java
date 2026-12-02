@@ -13,7 +13,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.security.Principal;
+import com.solucao.hipatec.config.Acesso;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -25,22 +25,23 @@ public class OnBoardingController {
 
     private final OnBoardingRepository repository;
     private final ObjectMapper objectMapper;
+    private final Acesso acesso;
 
     public OnBoardingController(
             OnBoardingRepository repository,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper, Acesso acesso) {
 
         this.repository = repository;
         this.objectMapper = objectMapper;
+        this.acesso = acesso;
     }
 
     @PostMapping("/respostas")
     @PreAuthorize("hasAuthority('ROLE_ESTUDANTE')")
     public ResponseEntity<?> salvarRespostas(
-            @RequestBody OnBoardingRequest request,
-            Principal principal) {
+            @RequestBody OnBoardingRequest request) {
 
-        Long estudanteId = obterIdEstudante(principal);
+        Long estudanteId = obterIdEstudante();
 
         validarRespostas(request);
 
@@ -86,9 +87,9 @@ public class OnBoardingController {
 
     @GetMapping("/status")
     @PreAuthorize("hasAuthority('ROLE_ESTUDANTE')")
-    public ResponseEntity<?> consultarStatus(Principal principal) {
+    public ResponseEntity<?> consultarStatus() {
 
-        Long estudanteId = obterIdEstudante(principal);
+        Long estudanteId = obterIdEstudante();
 
         boolean concluido =
                 repository.existsByEstudanteId(estudanteId);
@@ -100,9 +101,9 @@ public class OnBoardingController {
 
     @GetMapping("/respostas")
     @PreAuthorize("hasAuthority('ROLE_ESTUDANTE')")
-    public ResponseEntity<?> consultarRespostas(Principal principal) {
+    public ResponseEntity<?> consultarRespostas() {
 
-        Long estudanteId = obterIdEstudante(principal);
+        Long estudanteId = obterIdEstudante();
 
         return repository.findByEstudanteId(estudanteId)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
@@ -135,23 +136,10 @@ public class OnBoardingController {
         }
     }
 
-    private Long obterIdEstudante(Principal principal) {
-
-        if (principal == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
-                    "É necessário fazer login."
-            );
-        }
-
-        try {
-            return Long.parseLong(principal.getName());
-
-        } catch (NumberFormatException e) {
-            throw new ResponseStatusException(
-                    HttpStatus.INTERNAL_SERVER_ERROR,
-                    "A identificação da estudante precisa ser adaptada à autenticação do projeto."
-            );
-        }
+    private Long obterIdEstudante() {
+        var usuario = acesso.atual();
+        if (!"estudantes".equals(usuario.role()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return usuario.id().longValue();
     }
 }

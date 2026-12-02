@@ -18,11 +18,17 @@ public interface PerfilRepository extends JpaRepository<Perfil, Integer> {
     @Query("SELECT p FROM Perfil p WHERE p.id_mentora = :id")
     Perfil buscarPorMentora(Integer id);
 
-    @Query("SELECT p FROM Perfil p WHERE lower(p.usuario) = lower(:usuario) AND p.id_estudante IS NOT NULL")
-    Perfil buscarEstudantePorUsuario(@Param("usuario") String usuario);
+    @Query("""
+        SELECT p FROM Perfil p WHERE p.id <> :proprio
+        AND (EXISTS (SELECT e.id FROM Estudante e WHERE e.id = p.id_estudante)
+             OR EXISTS (SELECT m.id FROM Mentora m WHERE m.id = p.id_mentora AND m.aprovada = true))
+        AND NOT EXISTS (SELECT s.id FROM Seguimento s WHERE s.seguidorPerfilId = :proprio AND s.seguidoPerfilId = p.id)
+        ORDER BY p.id
+        """)
+    java.util.List<Perfil> sugestoes(@Param("proprio") Integer proprio);
 
-    @Query("SELECT p FROM Perfil p WHERE lower(p.usuario) = lower(:usuario) AND p.id_mentora IS NOT NULL")
-    Perfil buscarMentoraPorUsuario(@Param("usuario") String usuario);
+    @Query("SELECT p FROM Perfil p WHERE lower(trim(p.usuario)) = lower(trim(:usuario))")
+    java.util.List<Perfil> buscarUsuarios(@Param("usuario") String usuario);
 
     @Modifying
     @Query("""

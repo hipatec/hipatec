@@ -79,6 +79,7 @@ public class RecuperacaoSenhaService {
         recuperacao.setPerfil(perfil);
         recuperacao.setContaId(contaId);
         recuperacao.setTokenHash(hash(token));
+        recuperacao.setCredenciaisHash(credenciais(perfil, contaId));
         recuperacao.setCriadoEm(agora);
         recuperacao.setExpiraEm(agora.plus(30, ChronoUnit.MINUTES));
         recuperacoes.saveAndFlush(recuperacao);
@@ -94,7 +95,12 @@ public class RecuperacaoSenhaService {
                 + "\n\nSe você não solicitou essa alteração, ignore este e-mail. Sua senha continua a mesma.\n\n"
                 + "Equipe Hipatec\n© 2025–2026 Hipatec. Todos os direitos reservados.");
         // Uma falha no provedor desfaz a troca do token, preservando o link anterior.
-        mail.send(mensagem, resetUrl + "#token=" + token);
+        try {
+            mail.send(mensagem, resetUrl + "#token=" + token);
+        } catch (EmailService.EntregaIncerta error) {
+            // O provedor pode ter aceitado: confirmar o token, sem repetir a mensagem.
+            LoggerFactory.getLogger(getClass()).warn("Resultado do envio de recuperação incerto; sem reenvio automático.");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -103,7 +109,9 @@ public class RecuperacaoSenhaService {
             throw linkInvalido();
         }
         var recuperacao = recuperacoes.findByTokenHash(hash(token)).orElseThrow(this::linkInvalido);
-        if (!recuperacao.getExpiraEm().isAfter(Instant.now())) {
+        if (!recuperacao.getExpiraEm().isAfter(Instant.now())
+                || recuperacao.getCredenciaisHash() == null
+                || !recuperacao.getCredenciaisHash().equals(credenciais(recuperacao.getPerfil(), recuperacao.getContaId()))) {
             throw linkInvalido();
         }
     }
@@ -117,9 +125,11 @@ public class RecuperacaoSenhaService {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Senha fora dos limites permitidos.");
         }
 
-        var recuperacao = recuperacoes.findByTokenHash(hash(token)).orElseThrow(this::linkInvalido);
+        var recuperacao = recuperacoes.buscarParaResgate(hash(token)).orElseThrow(this::linkInvalido);
 
-        if (!recuperacao.getExpiraEm().isAfter(Instant.now())) {
+        if (!recuperacao.getExpiraEm().isAfter(Instant.now())
+                || recuperacao.getCredenciaisHash() == null
+                || !recuperacao.getCredenciaisHash().equals(credenciais(recuperacao.getPerfil(), recuperacao.getContaId()))) {
             throw linkInvalido();
         }
 
@@ -151,6 +161,18 @@ public class RecuperacaoSenhaService {
             // Não desfazer a alteração se apenas a notificação de confirmação falhar.
             LoggerFactory.getLogger(getClass()).warn("Não foi possível enviar o aviso de senha alterada.");
         }
+    }
+
+    private String credenciais(String perfil, Integer id) {
+        if ("estudantes".equals(perfil)) {
+            var conta = estudantes.findById(id).orElseThrow(this::linkInvalido);
+            return hash(conta.getEmail() + "\0" + conta.getSenha() + "\0" + conta.getVersaoCredenciais());
+        }
+        if ("mentoras".equals(perfil)) {
+            var conta = mentoras.findById(id).orElseThrow(this::linkInvalido);
+            return hash(conta.getEmail() + "\0" + conta.getSenha() + "\0" + conta.getVersaoCredenciais());
+        }
+        throw linkInvalido();
     }
 
     private ResponseStatusException linkInvalido() {
