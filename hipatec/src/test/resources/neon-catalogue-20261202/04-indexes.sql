@@ -1,0 +1,10 @@
+CREATE INDEX ix_denuncia_fila ON public.denuncia USING btree (status, criado_em);
+CREATE INDEX ix_evento_dono_data ON public.evento USING btree (proprietario_perfil_id, data);
+CREATE INDEX ix_evento_visibilidade_data ON public.evento USING btree (visibilidade, data);
+CREATE INDEX ix_evento_mentoria_inicio ON public.evento_mentoria USING btree (inicio);
+CREATE INDEX ix_evento_mentoria_mentoria ON public.evento_mentoria USING btree (mentoria_id, inicio);
+CREATE INDEX ix_inscricao_mentoria_estudante ON public.inscricao_mentoria USING btree (estudante_id);
+CREATE INDEX ix_inscricao_mentoria_mentoria ON public.inscricao_mentoria USING btree (mentoria_id);
+CREATE INDEX ix_seguimento_seguido ON public.seguimento USING btree (seguido_perfil_id);
+CREATE INDEX ix_seguimento_seguidor ON public.seguimento USING btree (seguidor_perfil_id);
+CREATE INDEX ix_vaga_ativa_publicada_em ON public.vaga USING btree (ativa, publicada_em DESC);
