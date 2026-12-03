@@ -250,6 +250,18 @@ O JAR é gerado em `hipatec/build/libs/`, considerando a raiz do repositório. O
 
 
 
+### Gate PostgreSQL 18: catálogo Neon → migração → validate → HTTP
+
+O gate `AdministradorSchemaPostgresHttpGateTests` cria e remove seu próprio container local `postgres:18.3`, em porta efêmera de loopback. Ele instala os quatro artefatos do catálogo observado (13 tabelas/109 colunas), semeará somente 8 estudantes e 2 mentoras sintéticas com perfis não ambíguos, aplica **somente** `database/migrations/20261203_administrador_schema.sql`, inicia Spring com `spring.jpa.hibernate.ddl-auto=validate` e prova login/sessão de mentora, bloqueio `403` de `/admin/mentoras`, e login/autorização administrativa nessa rota. Não usa H2 nem dados/credenciais externos.
+
+Pré-requisito: Docker disponível e a imagem local `postgres:18.3` (o teste não faz pull). A partir de `hipatec/`:
+
+```bash
+bash gradlew test --tests '*AdministradorSchemaMigrationPostgresTests' --tests '*AdministradorSchemaPostgresHttpGateTests' --rerun-tasks
+```
+
+A classe `AdministradorSchemaMigrationPostgresTests` só acrescenta seus casos opt-in quando `HIPATEC_ADMIN_MIGRATION_TEST_JDBC` aponta para o PostgreSQL descartável allowlisted; o novo gate é autônomo e obrigatório nessa invocação. O container do gate é removido no encerramento, inclusive após falha de asserção.
+
 ## Endpoints presentes
 
 

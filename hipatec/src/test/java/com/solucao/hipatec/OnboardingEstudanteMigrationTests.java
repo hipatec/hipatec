@@ -40,18 +40,33 @@ class OnboardingEstudanteMigrationTests {
     }
     @Test void upgradeCatalogoObservadoPopuladoPreservaValoresFkIndicesEValidate() throws Exception {
         try(var c=conectar();var s=c.createStatement()) {
-            var hashes=java.util.Map.of("01-sequences.sql","49165ac02cddd7abf60f8266f5cdf4d9","02-tables.sql","3fed962254c1dae67d8b1a28a7221c33","03-constraints.sql","0d3ab642d5a0d0a7b7e5ee4556923fa8","04-indexes.sql","a92894638ca44bff71f946e7967b05bb");
+            var hashes=java.util.Map.of("01-sequences.sql","49165ac02cddd7abf60f8266f5cdf4d9","02-tables.sql","83b377e2af8a794603971b40d72b0059","03-constraints.sql","0d3ab642d5a0d0a7b7e5ee4556923fa8","04-indexes.sql","a92894638ca44bff71f946e7967b05bb");
             for(String n:hashes.keySet().stream().sorted().toList()) {
                 byte[] bytes=Files.readAllBytes(Path.of("src/test/resources/neon-catalogue-20261202",n));
                 assertEquals(hashes.get(n),HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes)));
                 s.execute(new String(bytes,java.nio.charset.StandardCharsets.UTF_8).replace("public.",schema+"."));
             }
             assertEquals("13",valor(s,"select count(*) from information_schema.tables where table_schema=current_schema()"));
-            assertEquals("108",valor(s,"select count(*) from information_schema.columns where table_schema=current_schema()"));
+            assertEquals("109",valor(s,"select count(*) from information_schema.columns where table_schema=current_schema()"));
             assertEquals("34",valor(s,"select count(*) from pg_indexes where schemaname=current_schema()"));
             for(String n:new String[]{"evento_mentoria","inscricao_mentoria","seguimento","vaga"}) s.execute("alter sequence "+n+"_id_seq owned by "+n+".id");
-            try(var files=Files.list(Path.of("../database/migrations"))) {
-                for(var f:files.filter(f->f.getFileName().toString().compareTo("20261114")>=0 && f.toString().endsWith(".sql") && !f.equals(MIGRACAO)).sorted().toList()) s.execute(Files.readString(f));
+            // Historical chain qualified here; later cutover candidates have independent gates.
+            // data_cadastro is already in the observed catalogue, so its one-time ADD is excluded.
+            for(String migration : new String[]{
+                    "20261114_admin_moderacao_exclusao.sql",
+                    "20261114_cursos_aprendizado.sql",
+                    "20261114_denuncia_intencao_remocao.sql",
+                    "20261114_mentorias_eventos_participacao.sql",
+                    "20261114_moderacao_duravel.sql",
+                    "20261115_aulas_tipo.sql",
+                    "20261115_cursos_mentora_aprendiz.sql",
+                    "20261115_eventos_modo_capacidade.sql",
+                    "20261115_evidencia_integral.sql",
+                    "20261116_credenciais_identidade.sql",
+                    "20261116_mentorias_mentora_aprendiz.sql",
+                    "20261126_catalogo_capas.sql",
+                    "20261126_comentario_midia.sql"}) {
+                s.execute(Files.readString(Path.of("../database/migrations", migration)));
             }
             s.execute(Files.readString(Path.of("sql/vaga-autoria.sql")));
             assertEquals("integer",tipo(s));

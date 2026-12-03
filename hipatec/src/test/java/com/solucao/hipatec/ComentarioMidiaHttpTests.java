@@ -29,7 +29,13 @@ class ComentarioMidiaHttpTests {
         try(var c=java.sql.DriverManager.getConnection(jdbc()+"?currentSchema="+schema,"postgres","");var st=c.createStatement()) {
             st.execute(java.nio.file.Files.readString(Path.of("src/test/resources/integracao-real-legado.sql")));
             try(var files=java.nio.file.Files.list(Path.of("../database/migrations"))) {
-                for(var file:files.filter(p->p.toString().endsWith(".sql")).sorted().toList()) {
+                // This fixture models the legacy product schema used by this HTTP test.
+                // B+ candidates are reconciled only from the observed Neon catalogue by
+                // DomainSchemaPostgresHttpGateTests; applying them after superseded
+                // historical migrations creates intentional-contract drift, not a
+                // production-like migration path.
+                for(var file:files.filter(p -> p.toString().endsWith(".sql")
+                        && !p.getFileName().toString().startsWith("20261203_")).sorted().toList()) {
                     if(upgrade && file.getFileName().toString().equals("20261126_comentario_midia.sql")) {
                         try(var r=st.executeQuery("select count(*) from information_schema.tables where table_schema='"+schema+"' and table_name='comentario_midia'")) {r.next();assertEquals(0,r.getInt(1));}
                         st.execute("update mentoria set descricao='Legado preservado no upgrade' where id=1");

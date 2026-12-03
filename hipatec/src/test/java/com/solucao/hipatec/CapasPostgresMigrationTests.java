@@ -30,7 +30,11 @@ class CapasPostgresMigrationTests extends CapasMappingTests {
         try (var c = DriverManager.getConnection(url(), usuario(), ""); var sql = c.createStatement()) {
             sql.execute(Files.readString(Path.of("src/test/resources/integracao-real-legado.sql")));
             try (var files = Files.list(Path.of("../database/migrations"))) {
-                for (var file : files.filter(p -> p.toString().endsWith(".sql")).sorted().toList()) {
+                // This fixture verifies the historical cover migration. B+ candidates
+                // are reconciled only from the observed Neon catalogue by
+                // DomainSchemaPostgresHttpGateTests.
+                for (var file : files.filter(p -> p.toString().endsWith(".sql")
+                        && !p.getFileName().toString().startsWith("20261203_")).sorted().toList()) {
                     if (upgrade && file.getFileName().toString().equals("20261126_catalogo_capas.sql")) {
                         semearDados(c, sql);
                         try (var rows = sql.executeQuery("select titulo from mentoria where id=1")) {

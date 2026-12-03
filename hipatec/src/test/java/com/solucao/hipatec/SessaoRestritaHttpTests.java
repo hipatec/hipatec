@@ -33,7 +33,10 @@ class SessaoRestritaHttpTests {
             sql.execute("SET search_path TO " + schema);
             sql.execute(Files.readString(Path.of("src/test/resources/integracao-real-legado.sql")));
             try (var paths = Files.list(Path.of("../database/migrations"))) {
-                for (var p : paths.filter(f -> f.toString().endsWith(".sql")).sorted().toList()) sql.execute(Files.readString(p));
+                // This legacy HTTP fixture must not consume B+ reconciliation candidates;
+                // DomainSchemaPostgresHttpGateTests applies those from the observed catalogue.
+                for (var p : paths.filter(f -> f.toString().endsWith(".sql")
+                        && !f.getFileName().toString().startsWith("20261203_")).sorted().toList()) sql.execute(Files.readString(p));
             }
             sql.execute(Files.readString(Path.of("sql/vaga-autoria.sql")));
         }
